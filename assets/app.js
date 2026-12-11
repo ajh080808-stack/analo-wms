@@ -1,9 +1,9 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261211b';
-import { parseItemName, splitTag, norm, resolveProduct, suggestProduct, skuKey } from './lib/parse.js?v=20261211b';
-import { readFile } from './lib/import.js?v=20261211b';
+import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261211c';
+import { parseItemName, splitTag, norm, resolveProduct, suggestProduct, skuKey } from './lib/parse.js?v=20261211c';
+import { readFile } from './lib/import.js?v=20261211c';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -387,11 +387,13 @@ function renderOutbound() {
 }
 
 function renderMetaLine() {
-  const meta = readJson(META_KEY, null);
   const el = $('#lastImport');
   if (!el) return;
-  if (!meta) { el.textContent = ''; return; }
-  el.textContent = '최근 업로드 ' + fmtDateTime(meta.at) + ' / ' + meta.file + ' ' + meta.count + '건';
+  if (!ST.shipments.length) { el.textContent = ''; return; }
+  const latest = ST.shipments.reduce((a, b) => (new Date(a.created_at) >= new Date(b.created_at) ? a : b));
+  const batch = latest.batch_label || '';
+  const count = ST.shipments.filter((s) => (s.batch_label || '') === batch).length;
+  el.textContent = '최근 등록 ' + fmtDateTime(latest.created_at) + ' / ' + (batch || '배치 없음') + ' ' + count + '건';
 }
 
 function renderBatchSelect() {
@@ -459,13 +461,14 @@ function renderTicket() {
     const done = it.scanned_qty >= it.required_qty;
     const next = idx === firstPending;
     const product = it.sku ? prodMap.get(it.sku) : null;
-    const rawShown = it.raw_item_name && norm(it.raw_item_name) !== norm(it.clean_item_name) ? it.raw_item_name : '';
+    const title = product ? product.name : (it.clean_item_name || it.raw_item_name);
+    const rawShown = norm(it.raw_item_name) !== norm(title) ? it.raw_item_name : '';
     return '<li class="item ' + (done ? 'done' : next ? 'next' : '') + '">' +
       '<div class="item-num">' + pad(idx + 1) + '</div>' +
       '<div>' +
-        '<div class="item-name">' + esc(it.clean_item_name || it.raw_item_name) + '</div>' +
+        '<div class="item-name">' + esc(title) + '</div>' +
         (rawShown ? '<div class="item-sub">명세 표기: ' + esc(rawShown) + '</div>' : '') +
-        '<div class="item-sku">' + (it.sku ? esc(it.sku) + (product && product.name !== it.clean_item_name ? ' / ' + esc(product.name) : '') : '<span class="item-warn">SKU 미매핑</span>') +
+        '<div class="item-sku">' + (it.sku ? esc(it.sku) : '<span class="item-warn">SKU 미매핑</span>') +
         (it.tag ? ' <span class="badge tag" style="height:18px;font-size:11px">' + esc(it.tag) + '</span>' : '') +
         '</div>' +
       '</div>' +
@@ -1862,6 +1865,15 @@ async function init() {
     const fromEl = $('#logFrom'); const toEl = $('#logTo');
     if (fromEl) fromEl.value = t;
     if (toEl) toEl.value = t;
+  } catch (e) {}
+  try {
+    const wanted = new URLSearchParams(location.search).get('tracking');
+    if (wanted) {
+      const ship = findShipmentByCode(wanted);
+      if (ship && ship.status === 'pending') await loadShipment(ship.tracking_no);
+      else if (ship) toast('이미 출고 완료된 송장입니다', 'err');
+      else toast('명세에 없는 운송장번호입니다', 'err');
+    }
   } catch (e) {}
   setTimeout(focusScan, 200);
 }
