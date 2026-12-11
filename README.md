@@ -67,3 +67,7 @@ assets/styles.css          스타일
 assets/vendor/             xlsx, supabase-js, html5-qrcode
 supabase/schema.sql        Supabase 스키마와 함수
 ```
+
+## 업데이트할 때
+
+GitHub Pages는 파일을 10분 정도 캐시합니다. 코드를 고친 뒤에는 `index.html`의 `?v=` 값과 `assets/app.js`의 import `?v=` 값을 함께 올려 주세요. 그래야 포장대 화면이 예전 파일을 계속 쓰지 않습니다.
