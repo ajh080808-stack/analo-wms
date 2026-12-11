@@ -491,14 +491,21 @@ export function createCloudStore(url, anonKey) {
     },
 
     async importMaster(products, aliases) {
-      const prods = (products || []).filter((p) => p && p.sku).map((p) => {
+      const pMap = new Map();
+      (products || []).forEach((p) => {
+        if (!p || !p.sku) return;
         const row = { sku: p.sku, name: p.name || p.sku, memo: p.memo || '', updated_at: nowIso() };
         if (p.stock != null) row.stock = p.stock;
-        return row;
+        pMap.set(p.sku, row);
       });
+      const prods = Array.from(pMap.values());
       if (prods.length) await must(client.from('products').upsert(prods, { onConflict: 'sku' }), 'products.bulk');
-      const als = (aliases || []).filter((a) => a && a.alias_name && a.sku)
-        .map((a) => ({ alias_name: a.alias_name, sku: a.sku }));
+      const aMap = new Map();
+      (aliases || []).forEach((a) => {
+        if (!a || !a.alias_name || !a.sku) return;
+        aMap.set(a.alias_name, { alias_name: a.alias_name, sku: a.sku });
+      });
+      const als = Array.from(aMap.values());
       if (als.length) await must(client.from('product_aliases').upsert(als, { onConflict: 'alias_name' }), 'aliases.bulk');
       await store.refresh(); emit();
       return { products: prods.length, aliases: als.length };
