@@ -342,7 +342,7 @@ export function createLabelPrinter(deps) {
       '</div>';
 
     if (state.format === 'qr') {
-      const wide = size.w / size.h >= 1.85;
+      const wide = size.w / size.h >= 1.45 && size.w >= 48;
       const qrMm = wide
         ? Math.min(size.h - padMm * 2, size.w * 0.46)
         : Math.min(size.w - padMm * 2, size.h * ((state.showName || state.showSku) ? 0.58 : 0.86));
