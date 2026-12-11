@@ -1,9 +1,10 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261211i';
-import { parseItemName, splitTag, norm, resolveProduct, suggestProduct, skuKey } from './lib/parse.js?v=20261211i';
-import { readFile } from './lib/import.js?v=20261211i';
+import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261211j';
+import { parseItemName, splitTag, norm, resolveProduct, suggestProduct, skuKey } from './lib/parse.js?v=20261211j';
+import { readFile } from './lib/import.js?v=20261211j';
+import { createLabelPrinter } from './lib/labels.js?v=20261211j';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -100,6 +101,8 @@ const ST = {
   batch: '',
   stockSearch: '',
   stockSort: 'sku',
+  stockRows: [],
+  picked: new Set(),
   expandedSku: null,
   logs: { rows: [], total: 0, page: 0, from: todayKey(), to: todayKey(), type: '', q: '' },
   logsLoading: false,
@@ -108,6 +111,8 @@ const ST = {
 };
 
 let modalDepth = 0;
+
+const labelPrinter = createLabelPrinter({ toast: (m, k, ms) => toast(m, k, ms) });
 
 /* ---------------- 소리와 피드백 ---------------- */
 
@@ -1199,27 +1204,32 @@ function renderStock() {
 
   if (!rows.length) {
     table.innerHTML = '<tbody><tr><td><div class="empty-line">' + (ST.products.length ? '검색 결과가 없습니다' : '상품이 없습니다. 상품 추가로 SKU를 등록하세요') + '</div></td></tr></tbody>';
+    ST.stockRows = rows;
+    syncPickUi();
     return;
   }
 
-  const head = '<thead><tr><th>SKU</th><th>상품명</th><th class="num">현재고</th><th class="num">별칭</th><th class="actions">관리</th></tr></thead>';
+  ST.stockRows = rows;
+  const head = '<thead><tr><th class="pick"><input type="checkbox" data-pick-all aria-label="보이는 상품 전체 선택" /></th><th>SKU</th><th>상품명</th><th class="num">현재고</th><th class="num">별칭</th><th class="actions">관리</th></tr></thead>';
   const bodyRows = rows.map((p) => {
     const aliases = aliasesOf(p.sku);
     const expanded = ST.expandedSku === p.sku;
     const stockClass = p.stock < 0 ? 'neg' : p.stock === 0 ? 'zero' : '';
     let html = '<tr data-sku="' + esc(p.sku) + '" class="' + (expanded ? 'expanded' : '') + '">' +
+      '<td class="pick"><input type="checkbox" data-pick data-sku="' + esc(p.sku) + '" aria-label="' + esc(p.sku) + ' 선택" /></td>' +
       '<td class="sku">' + esc(p.sku) + '</td>' +
       '<td><div class="name">' + esc(p.name) + '</div>' + (p.memo ? '<div class="sub">' + esc(p.memo) + '</div>' : '') + '</td>' +
       '<td class="num"><span class="stock-val ' + stockClass + '">' + p.stock + '</span></td>' +
       '<td class="num">' + aliases.length + '</td>' +
       '<td class="actions">' +
+        '<button class="btn small ghost" data-act="label">바코드</button>' +
         '<button class="btn small ghost" data-act="aliases">' + (expanded ? '닫기' : '별칭') + '</button>' +
         '<button class="btn small ghost" data-act="adjust">조정</button>' +
         '<button class="btn small ghost" data-act="edit">수정</button>' +
       '</td>' +
     '</tr>';
     if (expanded) {
-      html += '<tr class="alias-cell"><td colspan="5">' +
+      html += '<tr class="alias-cell"><td colspan="6">' +
         '<div class="alias-wrap">' +
           (aliases.length ? aliases.map((a) =>
             '<span class="alias-chip">' + esc(a.alias_name) + '<button data-act="del-alias" data-id="' + esc(a.id) + '" aria-label="별칭 삭제">' + ICON.x + '</button></span>'
@@ -1233,6 +1243,26 @@ function renderStock() {
   }).join('');
 
   table.innerHTML = head + '<tbody>' + bodyRows + '</tbody>';
+  syncPickUi();
+}
+
+function syncPickUi() {
+  const table = $('#stockTable');
+  if (!table) return;
+  $$('[data-pick]', table).forEach((cb) => { cb.checked = ST.picked.has(cb.dataset.sku); });
+  const rows = ST.stockRows || [];
+  const picked = rows.filter((p) => ST.picked.has(p.sku)).length;
+  const all = $('[data-pick-all]', table);
+  if (all) {
+    all.checked = rows.length > 0 && picked === rows.length;
+    all.indeterminate = picked > 0 && picked < rows.length;
+  }
+  const btn = $('#btnLabelSelected');
+  if (btn) {
+    const n = ST.picked.size;
+    btn.disabled = n === 0;
+    btn.textContent = n ? '선택 상품 바코드 출력 (' + n + ')' : '선택 상품 바코드 출력';
+  }
 }
 
 async function addAliasFromInput(sku) {
@@ -1284,6 +1314,7 @@ function openProductModal(product) {
       if (!ok) return;
       try {
         await ST.store.deleteProduct(p.sku);
+        ST.picked.delete(p.sku);
         m.close();
         await reload();
         renderStock();
@@ -1320,6 +1351,11 @@ function openProductModal(product) {
       toast('저장하지 못했습니다. ' + (e && e.message ? e.message : ''), 'err', 4000);
     }
   });
+}
+
+function openLabelFor(product) {
+  if (!product) return;
+  labelPrinter.open([product]);
 }
 
 function openAdjustModal(product) {
@@ -1750,6 +1786,15 @@ function bindGlobal() {
   $('#stockSearch').addEventListener('input', debounce((e) => { ST.stockSearch = e.target.value; renderStock(); }, 120));
   $('#stockSort').addEventListener('change', (e) => { ST.stockSort = e.target.value; renderStock(); });
   $('#btnProductNew').addEventListener('click', () => openProductModal(null));
+  $('#btnLabelAll').addEventListener('click', () => {
+    if (!ST.products.length) { toast('출력할 상품이 없습니다', 'err'); return; }
+    labelPrinter.open(ST.products.slice());
+  });
+  $('#btnLabelSelected').addEventListener('click', () => {
+    const list = ST.products.filter((p) => ST.picked.has(p.sku));
+    if (!list.length) { toast('상품을 선택하세요', 'err'); return; }
+    labelPrinter.open(list);
+  });
   $('#btnStockExport').addEventListener('click', exportStock);
   $('#btnStockRestore').addEventListener('click', () => $('#restoreInput').click());
   $('#restoreInput').addEventListener('change', (e) => {
@@ -1758,6 +1803,21 @@ function bindGlobal() {
     restoreStock(file);
   });
 
+  $('#stockTable').addEventListener('change', (e) => {
+    const all = e.target.closest('[data-pick-all]');
+    if (all) {
+      (ST.stockRows || []).forEach((p) => {
+        if (all.checked) ST.picked.add(p.sku); else ST.picked.delete(p.sku);
+      });
+      syncPickUi();
+      return;
+    }
+    const pick = e.target.closest('[data-pick]');
+    if (pick) {
+      if (pick.checked) ST.picked.add(pick.dataset.sku); else ST.picked.delete(pick.dataset.sku);
+      syncPickUi();
+    }
+  });
   $('#stockTable').addEventListener('click', async (e) => {
     const row = e.target.closest('tr[data-sku]');
     if (!row) return;
@@ -1769,7 +1829,8 @@ function bindGlobal() {
     if (act.dataset.act === 'aliases') {
       ST.expandedSku = ST.expandedSku === sku ? null : sku;
       renderStock();
-    } else if (act.dataset.act === 'adjust') openAdjustModal(product);
+    } else if (act.dataset.act === 'label') openLabelFor(product);
+    else if (act.dataset.act === 'adjust') openAdjustModal(product);
     else if (act.dataset.act === 'edit') openProductModal(product);
     else if (act.dataset.act === 'del-alias') {
       try {
