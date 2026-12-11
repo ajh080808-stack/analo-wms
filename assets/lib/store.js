@@ -291,7 +291,7 @@ export function createCloudStore(url, anonKey) {
   function emit() { listeners.forEach((fn) => { try { fn(); } catch (e) {} }); }
   function schedule() {
     clearTimeout(timer);
-    timer = setTimeout(() => { refresh().then(emit).catch(() => emit()); }, 250);
+    timer = setTimeout(() => { store.refresh().then(emit).catch(() => emit()); }, 250);
   }
 
   async function must(promise, label) {
@@ -309,7 +309,7 @@ export function createCloudStore(url, anonKey) {
   const store = {
     mode: 'cloud',
     client: client,
-    async load() { await refresh(); return store.snapshot(); },
+    async load() { await store.refresh(); return store.snapshot(); },
     snapshot() {
       return {
         products: data.products.slice(),
