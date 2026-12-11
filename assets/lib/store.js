@@ -333,7 +333,7 @@ export function createCloudStore(url, anonKey) {
     },
     onChange(fn) {
       listeners.push(fn);
-      if (!loaded) store.ensureRealtime();
+      store.ensureRealtime();
       return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); };
     },
     ensureRealtime() {
