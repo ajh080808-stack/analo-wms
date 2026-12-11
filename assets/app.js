@@ -250,7 +250,8 @@ function confirmModal(opts) {
       body: '<p class="muted">' + esc(opts.message || '') + '</p>' +
         (opts.detail ? '<div class="' + (opts.danger ? 'error-box' : 'warn-box') + '">' + esc(opts.detail) + '</div>' : ''),
       footer: '<button class="btn" data-cancel>취소</button><button class="btn ' + (opts.danger ? 'danger' : 'primary') + '" data-ok>' + esc(opts.okText || '확인') + '</button>',
-      autofocus: false
+      autofocus: false,
+      onClose: () => { if (!done) resolve(false); }
     });
     let done = false;
     const finish = (v) => { if (done) return; done = true; m.close(); resolve(v); };
@@ -434,6 +435,7 @@ function badgeHtml(tag) {
 function renderTicket() {
   const wrap = $('#ticketWrap');
   if (!wrap) return;
+  if (ST.storeError) { renderStoreError(ST.storeError); return; }
   if (!ST.current || !ST.current.shipment) {
     wrap.innerHTML = ticketEmptyHtml();
     return;
@@ -445,6 +447,7 @@ function renderTicket() {
   const firstPending = items.findIndex((i) => i.scanned_qty < i.required_qty);
   const prodMap = productsById();
 
+  const unmapped = items.filter((i) => !i.sku).length;
   const rows = items.map((it, idx) => {
     const done = it.scanned_qty >= it.required_qty;
     const next = idx === firstPending;
@@ -485,6 +488,7 @@ function renderTicket() {
     '<div class="ticket-actions">' +
       '<button class="btn small" data-act="undo"' + (ST.lastScan ? '' : ' disabled') + '>마지막 스캔 취소</button>' +
       '<button class="btn small" data-act="manual">수량 직접 입력</button>' +
+      (unmapped ? '<button class="btn small" data-act="map">미매핑 상품 연결 (' + unmapped + ')</button>' : '') +
       '<button class="btn small ghost" data-act="clear">검수 취소</button>' +
     '</div>' +
   '</div>';
@@ -1005,7 +1009,8 @@ function pickProduct(group) {
       title: '상품 연결',
       sub: group.display,
       body: body,
-      footer: '<span class="spacer"></span><button class="btn" data-cancel>취소</button><button class="btn primary" data-ok>연결</button>'
+      footer: '<span class="spacer"></span><button class="btn" data-cancel>취소</button><button class="btn primary" data-ok>연결</button>',
+      onClose: () => { if (!resolved) resolve(null); }
     });
     const listEl = $('[data-list]', body);
     const searchEl = $('[data-search]', body);
@@ -1545,16 +1550,6 @@ function renderStoreError(err) {
       '<button class="btn" data-act="use-local">로컬 모드로 전환</button>' +
     '</div>' +
   '</div></div>';
-  wrap.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-act]');
-    if (!btn) return;
-    if (btn.dataset.act === 'goto-settings') setView('settings');
-    if (btn.dataset.act === 'use-local') {
-      cfg = { url: '', key: '', batch: '' };
-      writeJson(CFG_KEY, cfg);
-      location.reload();
-    }
-  });
 }
 
 /* ---------------- 카메라 ---------------- */
@@ -1568,11 +1563,13 @@ async function openCamera(onCode) {
     '<div class="camera-view"><div id="cameraReader"></div><div class="camera-frame"></div></div>' +
     '<div class="camera-bottom">바코드를 사각형 안에 맞추세요. 인식되면 자동으로 입력됩니다.</div>';
   document.body.appendChild(el);
+  modalDepth++;
   let scanner = null;
   let stopped = false;
   const cleanup = async () => {
     if (stopped) return;
     stopped = true;
+    modalDepth = Math.max(0, modalDepth - 1);
     try { if (scanner) { await scanner.stop(); scanner.clear(); } } catch (e) {}
     el.remove();
     setTimeout(focusScan, 60);
@@ -1661,6 +1658,17 @@ function bindGlobal() {
     const act = btn.dataset.act;
     if (act === 'undo') undoLastScan();
     else if (act === 'manual') openManualQty();
+    else if (act === 'map') {
+      if (!ST.current) return;
+      const target = ST.current.items.find((i) => !i.sku);
+      if (target) mapItemSku(target);
+    }
+    else if (act === 'goto-settings') setView('settings');
+    else if (act === 'use-local') {
+      cfg = { url: '', key: '', batch: '' };
+      writeJson(CFG_KEY, cfg);
+      location.reload();
+    }
     else if (act === 'clear') {
       if (!ST.current) return;
       ST.current = null; ST.lastScan = null; renderOutbound(); toast('검수를 취소했습니다'); setTimeout(focusScan, 30);
