@@ -1267,9 +1267,32 @@ function openProductModal(product) {
     title: isNew ? '상품 추가' : '상품 수정',
     sub: isNew ? '새 SKU를 등록합니다' : p.sku,
     body: body,
-    footer: '<span class="spacer"></span><button class="btn" data-cancel>취소</button><button class="btn primary" data-save>' + (isNew ? '등록' : '저장') + '</button>'
+    footer: (isNew ? '<span class="spacer"></span>' : '<button class="btn danger" data-delete>삭제</button><span class="spacer"></span>') +
+      '<button class="btn" data-cancel>취소</button><button class="btn primary" data-save>' + (isNew ? '등록' : '저장') + '</button>'
   });
   $('[data-cancel]', m.el).addEventListener('click', m.close);
+  const delBtn = $('[data-delete]', m.el);
+  if (delBtn) {
+    delBtn.addEventListener('click', async () => {
+      const ok = await confirmModal({
+        title: '상품 삭제',
+        message: p.sku + ' / ' + p.name + ' 를 삭제합니다. 연결된 별칭도 함께 지워집니다.',
+        detail: '이 SKU 가 들어간 지난 입출고 내역은 그대로 남습니다.',
+        danger: true,
+        okText: '삭제'
+      });
+      if (!ok) return;
+      try {
+        await ST.store.deleteProduct(p.sku);
+        m.close();
+        await reload();
+        renderStock();
+        toast('상품을 삭제했습니다', 'ok');
+      } catch (err) {
+        toast('삭제하지 못했습니다. ' + (err && err.message ? err.message : ''), 'err', 4000);
+      }
+    });
+  }
   $('[data-save]', m.el).addEventListener('click', async () => {
     const sku = ($('[data-sku]', body).value || '').trim().toUpperCase();
     const name = ($('[data-name]', body).value || '').trim();
@@ -1734,8 +1757,14 @@ function bindGlobal() {
     } else if (act.dataset.act === 'adjust') openAdjustModal(product);
     else if (act.dataset.act === 'edit') openProductModal(product);
     else if (act.dataset.act === 'del-alias') {
-      await ST.store.deleteAlias(act.dataset.id);
-      await reload(); renderStock();
+      try {
+        await ST.store.deleteAlias(act.dataset.id);
+        await reload();
+        renderStock();
+        toast('별칭을 삭제했습니다');
+      } catch (err) {
+        toast('별칭을 삭제하지 못했습니다. ' + (err && err.message ? err.message : ''), 'err', 4000);
+      }
     } else if (act.dataset.act === 'add-alias') addAliasFromInput(sku);
   });
   $('#stockTable').addEventListener('keydown', (e) => {
