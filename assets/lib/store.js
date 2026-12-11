@@ -273,6 +273,35 @@ export function createLocalStore() {
       return { ok: true };
     },
 
+    async importMaster(products, aliases) {
+      const res = { products: 0, aliases: 0 };
+      (products || []).forEach((p) => {
+        if (!p || !p.sku) return;
+        const cur = db.products.find((x) => x.sku === p.sku);
+        if (cur) {
+          if (p.name) cur.name = p.name;
+          if (p.memo != null) cur.memo = p.memo;
+          if (p.stock != null) cur.stock = p.stock;
+          cur.updated_at = nowIso();
+        } else {
+          db.products.push({
+            sku: p.sku, name: p.name || p.sku, stock: p.stock || 0, memo: p.memo || '',
+            created_at: nowIso(), updated_at: nowIso()
+          });
+        }
+        res.products += 1;
+      });
+      (aliases || []).forEach((a) => {
+        if (!a || !a.alias_name || !a.sku) return;
+        const dup = db.aliases.find((x) => x.alias_name === a.alias_name);
+        if (dup) dup.sku = a.sku;
+        else db.aliases.push({ id: ++db.seq.alias, alias_name: a.alias_name, sku: a.sku, created_at: nowIso() });
+        res.aliases += 1;
+      });
+      save(); emit();
+      return res;
+    },
+
     async backup() {
       return { products: db.products.slice(), aliases: db.aliases.slice() };
     }
@@ -459,6 +488,20 @@ export function createCloudStore(url, anonKey) {
       const res = await must(client.rpc('wms_reset', { p_scope: scope }), 'wms_reset');
       await store.refresh(); emit();
       return res;
+    },
+
+    async importMaster(products, aliases) {
+      const prods = (products || []).filter((p) => p && p.sku).map((p) => {
+        const row = { sku: p.sku, name: p.name || p.sku, memo: p.memo || '', updated_at: nowIso() };
+        if (p.stock != null) row.stock = p.stock;
+        return row;
+      });
+      if (prods.length) await must(client.from('products').upsert(prods, { onConflict: 'sku' }), 'products.bulk');
+      const als = (aliases || []).filter((a) => a && a.alias_name && a.sku)
+        .map((a) => ({ alias_name: a.alias_name, sku: a.sku }));
+      if (als.length) await must(client.from('product_aliases').upsert(als, { onConflict: 'alias_name' }), 'aliases.bulk');
+      await store.refresh(); emit();
+      return { products: prods.length, aliases: als.length };
     },
 
     async backup() {

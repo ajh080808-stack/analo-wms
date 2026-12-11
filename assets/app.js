@@ -1,9 +1,9 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261211f';
-import { parseItemName, splitTag, norm, resolveProduct, suggestProduct, skuKey } from './lib/parse.js?v=20261211f';
-import { readFile } from './lib/import.js?v=20261211f';
+import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261211g';
+import { parseItemName, splitTag, norm, resolveProduct, suggestProduct, skuKey } from './lib/parse.js?v=20261211g';
+import { readFile } from './lib/import.js?v=20261211g';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -1387,38 +1387,49 @@ async function restoreStock(file) {
     if (!productRows.length) { toast('상품 시트를 찾지 못했습니다', 'err'); return; }
     const ok = await confirmModal({
       title: '마스터 복원',
-      message: '상품 ' + productRows.length + '개와 별칭 ' + aliasRows.length + '개를 불러옵니다. 같은 SKU는 덮어씁니다.',
+      message: '상품 ' + productRows.length + '개와 별칭 ' + aliasRows.length + '개를 불러옵니다. 같은 SKU는 이름과 메모를 덮어씁니다.',
+      detail: '현재고는 기존 값을 유지하고, 시트의 재고가 다르면 조정 로그를 남깁니다.',
       okText: '복원'
     });
     if (!ok) return;
-    for (const row of productRows) {
+
+    const products = [];
+    const aliases = [];
+    const adjustList = [];
+    const seen = new Set();
+
+    productRows.forEach((row) => {
       const sku = String(row['SKU'] || row['sku'] || '').trim().toUpperCase();
-      if (!sku) continue;
+      if (!sku || seen.has(sku)) return;
+      seen.add(sku);
       const name = String(row['상품명'] || row['상품 이름'] || sku).trim();
-      const stock = parseInt(row['현재고'] || row['재고'], 10);
       const memo = String(row['메모'] || '');
+      const stock = parseInt(row['현재고'] || row['재고'], 10);
       const existing = ST.products.find((p) => p.sku === sku);
-      await ST.store.upsertProduct({ sku: sku, name: name, memo: memo, stock: existing ? undefined : (isNaN(stock) ? 0 : stock) });
-      if (!existing && !isNaN(stock)) { await ST.store.adjust(sku, stock, '마스터 복원 초기 재고'); }
-    }
-    const aliasText = [];
+      if (existing) {
+        products.push({ sku: sku, name: name, memo: memo });
+        if (!isNaN(stock) && stock !== existing.stock) adjustList.push({ sku: sku, stock: stock });
+      } else {
+        products.push({ sku: sku, name: name, memo: memo, stock: isNaN(stock) ? 0 : stock });
+      }
+      const joined = String(row['별칭'] || '');
+      joined.split('|').map((x) => x.trim()).filter(Boolean).forEach((a) => aliases.push({ alias_name: a, sku: sku }));
+    });
+
     aliasRows.forEach((row) => {
       const alias = String(row['별칭'] || '').trim();
       const sku = String(row['SKU'] || '').trim().toUpperCase();
-      if (alias && sku) aliasText.push([alias, sku]);
+      if (alias && sku) aliases.push({ alias_name: alias, sku: sku });
     });
-    productRows.forEach((row) => {
-      const sku = String(row['SKU'] || '').trim().toUpperCase();
-      const joined = String(row['별칭'] || '');
-      if (!sku || !joined) return;
-      joined.split('|').map((s) => s.trim()).filter(Boolean).forEach((a) => aliasText.push([a, sku]));
-    });
-    for (const pair of aliasText) {
-      try { await ST.store.addAlias(pair[0], pair[1]); } catch (e) {}
+
+    toast('복원 중입니다. 잠시만 기다려 주세요');
+    await ST.store.importMaster(products, aliases);
+    for (const a of adjustList) {
+      try { await ST.store.adjust(a.sku, a.stock, '마스터 복원 재고 반영'); } catch (e) {}
     }
     await reload();
     renderStock();
-    toast('복원했습니다', 'ok');
+    toast('상품 ' + products.length + '개, 별칭 ' + aliases.length + '개를 복원했습니다', 'ok', 3600);
   } catch (e) {
     toast('복원하지 못했습니다. ' + (e && e.message ? e.message : ''), 'err', 4200);
   }
