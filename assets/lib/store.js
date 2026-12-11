@@ -1,0 +1,474 @@
+/* 데이터 계층
+   - local: 브라우저 저장소만 사용하는 오프라인 모드
+   - cloud: Supabase(실시간) 모드, 같은 인터페이스
+   화면 코드는 어느 모드인지 몰라도 되게 맞춰 둔다. */
+
+const KEY = 'analo.wms.v1';
+
+function nowIso() { return new Date().toISOString(); }
+function uid(prefix) { return prefix + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+export function localDateKey(value) {
+  const d = value ? new Date(value) : new Date();
+  if (isNaN(d.getTime())) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+function emptyDb() {
+  return { v: 1, products: [], aliases: [], shipments: [], items: [], logs: [], seq: { item: 0, log: 0, alias: 0 } };
+}
+
+/* ---------------- local ---------------- */
+
+export function createLocalStore() {
+  const listeners = [];
+  let db = load();
+  let channel = null;
+  try {
+    channel = new BroadcastChannel('analo-wms');
+    channel.onmessage = () => { db = load(); emit(); };
+  } catch (e) { channel = null; }
+  window.addEventListener('storage', (e) => { if (e.key === KEY) { db = load(); emit(); } });
+
+  function load() {
+    try {
+      const raw = localStorage.getItem(KEY);
+      if (!raw) return emptyDb();
+      const parsed = JSON.parse(raw);
+      const base = emptyDb();
+      return Object.assign(base, parsed, { seq: Object.assign(base.seq, parsed.seq || {}) });
+    } catch (e) { return emptyDb(); }
+  }
+  function save(broadcast) {
+    localStorage.setItem(KEY, JSON.stringify(db));
+    if (broadcast !== false && channel) { try { channel.postMessage('sync'); } catch (e) {} }
+  }
+  function emit() { listeners.forEach((fn) => { try { fn(); } catch (e) {} }); }
+
+  function buildShipmentView(tracking, sources) {
+    const s = (sources || db).shipments.find((x) => x.tracking_no === tracking);
+    if (!s) return null;
+    const items = (sources || db).items
+      .filter((x) => x.tracking_no === tracking)
+      .sort((a, b) => a.id - b.id);
+    return { shipment: s, items: items };
+  }
+
+  return {
+    mode: 'local',
+    async load() { db = load(); return this.snapshot(); },
+    snapshot() {
+      return {
+        products: db.products.slice(),
+        aliases: db.aliases.slice(),
+        shipments: db.shipments.slice(),
+        items: db.items.slice()
+      };
+    },
+    onChange(fn) { listeners.push(fn); return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }; },
+
+    async upsertProduct(p) {
+      const cur = db.products.find((x) => x.sku === p.sku);
+      if (cur) {
+        Object.assign(cur, { name: p.name, memo: p.memo == null ? cur.memo : p.memo, updated_at: nowIso() });
+        if (p.stock != null && p.stock !== cur.stock) cur.stock = p.stock;
+      } else {
+        db.products.push({
+          sku: p.sku, name: p.name, stock: p.stock || 0, memo: p.memo || '',
+          created_at: nowIso(), updated_at: nowIso()
+        });
+      }
+      save(); emit();
+      return db.products.find((x) => x.sku === p.sku);
+    },
+    async deleteProduct(sku) {
+      db.products = db.products.filter((x) => x.sku !== sku);
+      db.aliases = db.aliases.filter((a) => a.sku !== sku);
+      save(); emit();
+    },
+    async addAlias(aliasName, sku) {
+      const name = String(aliasName || '').trim();
+      if (!name) return null;
+      const dup = db.aliases.find((a) => a.alias_name === name);
+      if (dup) {
+        if (dup.sku !== sku) { dup.sku = sku; save(); emit(); }
+        return dup;
+      }
+      const row = { id: ++db.seq.alias, alias_name: name, sku: sku, created_at: nowIso() };
+      db.aliases.push(row); save(); emit();
+      return row;
+    },
+    async deleteAlias(id) {
+      db.aliases = db.aliases.filter((a) => String(a.id) !== String(id));
+      save(); emit();
+    },
+
+    async importShipments(list, batchLabel) {
+      const result = { imported: 0, updated: 0, skipped: 0, skippedList: [] };
+      list.forEach((ship) => {
+        const existing = db.shipments.find((s) => s.tracking_no === ship.tracking_no);
+        if (existing && existing.status === 'completed') {
+          result.skipped++;
+          result.skippedList.push({ tracking_no: ship.tracking_no, reason: '이미 출고 완료' });
+          return;
+        }
+        db.items = db.items.filter((i) => i.tracking_no !== ship.tracking_no);
+        const record = {
+          tracking_no: ship.tracking_no,
+          recipient: ship.recipient || '',
+          total_qty: ship.total_qty,
+          status: 'pending',
+          tags: ship.tags || [],
+          batch_label: batchLabel || '',
+          center: ship.center || '',
+          order_no: ship.order_no || '',
+          completed_at: null,
+          created_at: existing ? existing.created_at : (ship.created_at || nowIso())
+        };
+        if (existing) {
+          Object.assign(existing, record);
+          result.updated++;
+        } else {
+          db.shipments.push(record);
+          result.imported++;
+        }
+        ship.items.forEach((it) => {
+          db.items.push({
+            id: ++db.seq.item,
+            tracking_no: ship.tracking_no,
+            raw_item_name: it.raw_item_name,
+            clean_item_name: it.clean_item_name,
+            tag: it.tag || '',
+            sku: it.sku || null,
+            required_qty: it.required_qty,
+            scanned_qty: 0
+          });
+        });
+      });
+      save(); emit();
+      return result;
+    },
+
+    async getShipment(tracking) { return buildShipmentView(tracking); },
+
+    async scanItem(tracking, itemId) {
+      const ship = db.shipments.find((s) => s.tracking_no === tracking);
+      if (!ship) return { ok: false, error: 'unknown_tracking' };
+      if (ship.status !== 'pending') return { ok: false, error: 'already_completed' };
+      const item = db.items.find((i) => String(i.id) === String(itemId) && i.tracking_no === tracking);
+      if (!item) return { ok: false, error: 'item_not_found' };
+      if (item.scanned_qty >= item.required_qty) return { ok: false, error: 'over_qty', item: item };
+      item.scanned_qty += 1;
+      save(); emit();
+      const remaining = db.items.filter((i) => i.tracking_no === tracking && i.scanned_qty < i.required_qty).length;
+      return { ok: true, item: item, remaining: remaining, completed: remaining === 0 };
+    },
+
+    async assignItemSku(tracking, itemId, sku) {
+      const item = db.items.find((i) => String(i.id) === String(itemId) && i.tracking_no === tracking);
+      if (!item) return { ok: false, error: 'item_not_found' };
+      item.sku = sku;
+      save(); emit();
+      return { ok: true };
+    },
+
+    async setItemQty(tracking, itemId, qty) {
+      const item = db.items.find((i) => String(i.id) === String(itemId) && i.tracking_no === tracking);
+      if (!item) return { ok: false, error: 'item_not_found' };
+      item.scanned_qty = Math.max(0, Math.min(999, parseInt(qty, 10) || 0));
+      save(); emit();
+      const remaining = db.items.filter((i) => i.tracking_no === tracking && i.scanned_qty < i.required_qty).length;
+      return { ok: true, item: item, remaining: remaining, completed: remaining === 0 };
+    },
+
+    async completeShipment(tracking) {
+      const ship = db.shipments.find((s) => s.tracking_no === tracking);
+      if (!ship) return { ok: false, error: 'unknown_tracking' };
+      if (ship.status === 'completed') return { ok: false, error: 'already_completed' };
+      const items = db.items.filter((i) => i.tracking_no === tracking);
+      const bySku = new Map();
+      items.forEach((i) => {
+        if (!i.sku) return;
+        const cur = bySku.get(i.sku) || { qty: 0, name: i.clean_item_name };
+        cur.qty += i.required_qty;
+        bySku.set(i.sku, cur);
+      });
+      bySku.forEach((v, sku) => {
+        const product = db.products.find((p) => p.sku === sku);
+        if (!product) return;
+        product.stock = (product.stock || 0) - v.qty;
+        product.updated_at = nowIso();
+        db.logs.push({
+          id: ++db.seq.log, type: 'OUT', tracking_no: tracking, recipient: ship.recipient,
+          sku: sku, product_name: product.name, qty_change: -v.qty, stock_after: product.stock,
+          note: '출고 검수 완료', created_at: nowIso()
+        });
+      });
+      ship.status = 'completed';
+      ship.completed_at = nowIso();
+      save(); emit();
+      return { ok: true, tracking_no: tracking };
+    },
+
+    async receive(sku, qty, note) {
+      const product = db.products.find((p) => p.sku === sku);
+      if (!product) return { ok: false, error: 'unknown_sku' };
+      const n = parseInt(qty, 10) || 0;
+      if (n === 0) return { ok: false, error: 'zero_qty' };
+      product.stock = (product.stock || 0) + n;
+      product.updated_at = nowIso();
+      const log = {
+        id: ++db.seq.log, type: 'IN', tracking_no: '', recipient: '', sku: sku,
+        product_name: product.name, qty_change: n, stock_after: product.stock,
+        note: note || '입고', created_at: nowIso()
+      };
+      db.logs.push(log);
+      save(); emit();
+      return { ok: true, stock: product.stock, log: log, product: product };
+    },
+
+    async adjust(sku, newStock, note) {
+      const product = db.products.find((p) => p.sku === sku);
+      if (!product) return { ok: false, error: 'unknown_sku' };
+      const target = parseInt(newStock, 10);
+      if (isNaN(target)) return { ok: false, error: 'bad_qty' };
+      const diff = target - (product.stock || 0);
+      if (diff === 0) return { ok: true, stock: product.stock, unchanged: true };
+      product.stock = target;
+      product.updated_at = nowIso();
+      const log = {
+        id: ++db.seq.log, type: 'ADJUST', tracking_no: '', recipient: '', sku: sku,
+        product_name: product.name, qty_change: diff, stock_after: target,
+        note: note || '재고 실사 조정', created_at: nowIso()
+      };
+      db.logs.push(log);
+      save(); emit();
+      return { ok: true, stock: target, log: log, product: product };
+    },
+
+    async getLogs(filter) {
+      const f = filter || {};
+      let rows = db.logs.slice();
+      if (f.type) rows = rows.filter((l) => l.type === f.type);
+      if (f.from) rows = rows.filter((l) => localDateKey(l.created_at) >= f.from);
+      if (f.to) rows = rows.filter((l) => localDateKey(l.created_at) <= f.to);
+      if (f.q) {
+        const q = String(f.q).toLowerCase();
+        rows = rows.filter((l) => [l.tracking_no, l.recipient, l.sku, l.product_name, l.note]
+          .some((v) => String(v || '').toLowerCase().includes(q)));
+      }
+      rows.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+      return { rows: rows, total: rows.length };
+    },
+
+    async reset(scope) {
+      db.shipments = [];
+      db.items = [];
+      db.logs = [];
+      if (scope === 'all') { db.products = []; db.aliases = []; }
+      else {
+        db.products.forEach((p) => { p.stock = 0; });
+      }
+      save(); emit();
+      return { ok: true };
+    },
+
+    async backup() {
+      return { products: db.products.slice(), aliases: db.aliases.slice() };
+    }
+  };
+}
+
+/* ---------------- cloud (Supabase) ---------------- */
+
+export function createCloudStore(url, anonKey) {
+  const client = supabase.createClient(url, anonKey, { auth: { persistSession: false } });
+  const listeners = [];
+  const data = { products: [], aliases: [], shipments: [], items: [] };
+  let loaded = false;
+  let timer = null;
+
+  function emit() { listeners.forEach((fn) => { try { fn(); } catch (e) {} }); }
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(() => { refresh().then(emit).catch(() => emit()); }, 250);
+  }
+
+  async function must(promise, label) {
+    const res = await promise;
+    if (res.error) {
+      const err = new Error(res.error.message || 'Supabase 오류');
+      err.code = res.error.code;
+      err.detail = res.error.details || res.error.hint || '';
+      err.label = label;
+      throw err;
+    }
+    return res.data;
+  }
+
+  const store = {
+    mode: 'cloud',
+    client: client,
+    async load() { await refresh(); return store.snapshot(); },
+    snapshot() {
+      return {
+        products: data.products.slice(),
+        aliases: data.aliases.slice(),
+        shipments: data.shipments.slice(),
+        items: data.items.slice()
+      };
+    },
+    async refresh() {
+      const [products, aliases, shipments, items] = await Promise.all([
+        must(client.from('products').select('*').order('sku'), 'products'),
+        must(client.from('product_aliases').select('*').order('id'), 'product_aliases'),
+        must(client.from('shipments').select('*').order('created_at', { ascending: false }).limit(2000), 'shipments'),
+        must(client.from('shipment_items').select('*').order('id').limit(8000), 'shipment_items')
+      ]);
+      data.products = products || [];
+      data.aliases = aliases || [];
+      data.shipments = shipments || [];
+      data.items = items || [];
+      loaded = true;
+    },
+    onChange(fn) {
+      listeners.push(fn);
+      if (!loaded) store.ensureRealtime();
+      return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); };
+    },
+    ensureRealtime() {
+      if (store._channel) return;
+      store._channel = client.channel('analo-wms')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'shipments' }, schedule)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'shipment_items' }, schedule)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, schedule)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'product_aliases' }, schedule)
+        .subscribe();
+    },
+
+    async upsertProduct(p) {
+      await must(client.from('products').upsert({
+        sku: p.sku, name: p.name, memo: p.memo || '',
+        ...(p.stock != null ? { stock: p.stock } : {}),
+        updated_at: nowIso()
+      }, { onConflict: 'sku' }), 'products.upsert');
+      await store.refresh(); emit();
+      return data.products.find((x) => x.sku === p.sku);
+    },
+    async deleteProduct(sku) {
+      await must(client.from('products').delete().eq('sku', sku), 'products.delete');
+      await store.refresh(); emit();
+    },
+    async addAlias(aliasName, sku) {
+      const name = String(aliasName || '').trim();
+      if (!name) return null;
+      await must(client.from('product_aliases').upsert({ alias_name: name, sku: sku }, { onConflict: 'alias_name' }), 'aliases.upsert');
+      await store.refresh(); emit();
+      return data.aliases.find((a) => a.alias_name === name);
+    },
+    async deleteAlias(id) {
+      await must(client.from('product_aliases').delete().eq('id', id), 'aliases.delete');
+      await store.refresh(); emit();
+    },
+
+    async importShipments(list, batchLabel) {
+      const payload = list.map((s) => ({
+        tracking_no: s.tracking_no, recipient: s.recipient || '', total_qty: s.total_qty,
+        tags: s.tags || [], center: s.center || '', order_no: s.order_no || '',
+        items: s.items.map((i) => ({
+          raw_item_name: i.raw_item_name, clean_item_name: i.clean_item_name,
+          tag: i.tag || '', sku: i.sku, required_qty: i.required_qty
+        }))
+      }));
+      const res = await must(client.rpc('wms_import_batch', { p_batch: batchLabel || '', p_shipments: payload }), 'wms_import_batch');
+      await store.refresh(); emit();
+      return res || { imported: 0, updated: 0, skipped: 0, skippedList: [] };
+    },
+
+    async getShipment(tracking) {
+      const ship = data.shipments.find((s) => s.tracking_no === tracking);
+      if (!ship) return null;
+      return { shipment: ship, items: data.items.filter((i) => i.tracking_no === tracking).sort((a, b) => a.id - b.id) };
+    },
+
+    async scanItem(tracking, itemId) {
+      const res = await must(client.rpc('wms_scan_item', { p_tracking: tracking, p_item_id: Number(itemId) }), 'wms_scan_item');
+      if (!res) return { ok: false, error: 'no_result' };
+      if (res.ok) {
+        const idx = data.items.findIndex((i) => String(i.id) === String(itemId));
+        if (idx >= 0 && res.item) data.items[idx] = res.item;
+        timer = null;
+      }
+      emit();
+      return res;
+    },
+
+    async assignItemSku(tracking, itemId, sku) {
+      await must(client.from('shipment_items').update({ sku: sku }).eq('id', Number(itemId)).eq('tracking_no', tracking), 'items.assignSku');
+      await store.refresh(); emit();
+      return { ok: true };
+    },
+
+    async setItemQty(tracking, itemId, qty) {
+      const res = await must(client.rpc('wms_set_item_qty', { p_tracking: tracking, p_item_id: Number(itemId), p_qty: Number(qty) }), 'wms_set_item_qty');
+      await store.refresh(); emit();
+      return res;
+    },
+
+    async completeShipment(tracking) {
+      const res = await must(client.rpc('wms_complete_shipment', { p_tracking: tracking }), 'wms_complete_shipment');
+      await store.refresh(); emit();
+      return res;
+    },
+
+    async receive(sku, qty, note) {
+      const res = await must(client.rpc('wms_receive', { p_sku: sku, p_qty: Number(qty), p_note: note || '입고' }), 'wms_receive');
+      await store.refresh(); emit();
+      return res;
+    },
+
+    async adjust(sku, newStock, note) {
+      const res = await must(client.rpc('wms_adjust', { p_sku: sku, p_new_stock: Number(newStock), p_note: note || '재고 실사 조정' }), 'wms_adjust');
+      await store.refresh(); emit();
+      return res;
+    },
+
+    async getLogs(filter) {
+      const f = filter || {};
+      let q = client.from('inventory_logs').select('*', { count: 'exact' });
+      if (f.type) q = q.eq('type', f.type);
+      if (f.from) q = q.gte('created_at', f.from + 'T00:00:00');
+      if (f.to) q = q.lte('created_at', f.to + 'T23:59:59.999');
+      if (f.q) {
+        const term = String(f.q).replace(/[%,]/g, ' ').trim();
+        if (term) q = q.or('tracking_no.ilike.%' + term + '%,recipient.ilike.%' + term + '%,sku.ilike.%' + term + '%,product_name.ilike.%' + term + '%');
+      }
+      const limit = f.limit || 60;
+      const offset = f.offset || 0;
+      q = q.order('created_at', { ascending: false }).range(offset, offset + limit - 1);
+      const res = await q;
+      if (res.error) {
+        const err = new Error(res.error.message);
+        err.code = res.error.code;
+        throw err;
+      }
+      return { rows: res.data || [], total: res.count || (res.data || []).length };
+    },
+
+    async reset(scope) {
+      const res = await must(client.rpc('wms_reset', { p_scope: scope }), 'wms_reset');
+      await store.refresh(); emit();
+      return res;
+    },
+
+    async backup() {
+      return { products: data.products.slice(), aliases: data.aliases.slice() };
+    },
+
+    dispose() {
+      if (store._channel) { try { client.removeChannel(store._channel); } catch (e) {} }
+    }
+  };
+
+  return store;
+}
