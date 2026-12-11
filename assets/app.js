@@ -1,9 +1,9 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261211h';
-import { parseItemName, splitTag, norm, resolveProduct, suggestProduct, skuKey } from './lib/parse.js?v=20261211h';
-import { readFile } from './lib/import.js?v=20261211h';
+import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261211i';
+import { parseItemName, splitTag, norm, resolveProduct, suggestProduct, skuKey } from './lib/parse.js?v=20261211i';
+import { readFile } from './lib/import.js?v=20261211i';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -1422,14 +1422,18 @@ async function restoreStock(file) {
       if (alias && sku) aliases.push({ alias_name: alias, sku: sku });
     });
 
+    const aliasMap = new Map();
+    aliases.forEach((a) => aliasMap.set(a.alias_name, a));
+    const uniqueAliases = Array.from(aliasMap.values());
+
     toast('복원 중입니다. 잠시만 기다려 주세요');
-    await ST.store.importMaster(products, aliases);
+    await ST.store.importMaster(products, uniqueAliases);
     for (const a of adjustList) {
       try { await ST.store.adjust(a.sku, a.stock, '마스터 복원 재고 반영'); } catch (e) {}
     }
     await reload();
     renderStock();
-    toast('상품 ' + products.length + '개, 별칭 ' + aliases.length + '개를 복원했습니다', 'ok', 3600);
+    toast('상품 ' + products.length + '개, 별칭 ' + uniqueAliases.length + '개를 복원했습니다', 'ok', 3600);
   } catch (e) {
     toast('복원하지 못했습니다. ' + (e && e.message ? e.message : ''), 'err', 4200);
   }
