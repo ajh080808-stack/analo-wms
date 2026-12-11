@@ -395,14 +395,14 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
-  delete from public.inventory_logs;
-  delete from public.shipments;
+  delete from public.inventory_logs where true;
+  delete from public.shipments where true;
 
   if p_scope = 'all' then
-    delete from public.product_aliases;
-    delete from public.products;
+    delete from public.product_aliases where true;
+    delete from public.products where true;
   else
-    update public.products set stock = 0, updated_at = now();
+    update public.products set stock = 0, updated_at = now() where true;
   end if;
 
   return jsonb_build_object('ok', true, 'scope', p_scope);

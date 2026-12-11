@@ -68,7 +68,12 @@ function writeJson(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
 }
 
-let cfg = readJson(CFG_KEY, { url: '', key: '', batch: '' }) || {};
+let cfg = (() => {
+  const stored = readJson(CFG_KEY, null);
+  if (stored) return stored;
+  const builtin = window.ANALO_CONFIG || {};
+  return { url: builtin.url || '', key: builtin.key || '', batch: builtin.batch || '' };
+})();
 const defaultSettings = {
   sound: true,
   volume: 0.7,
@@ -302,6 +307,8 @@ async function initStore() {
 }
 
 function storeMode() { return ST.store ? ST.store.mode : 'off'; }
+
+function usingBuiltinConfig() { return readJson(CFG_KEY, null) === null && !!(window.ANALO_CONFIG && window.ANALO_CONFIG.url); }
 
 function setConn(mode) {
   const chip = $('#connChip');
