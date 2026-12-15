@@ -1,14 +1,16 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261215b';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey } from './lib/parse.js?v=20261215b';
-import { readFile } from './lib/import.js?v=20261215b';
-import { createLabelPrinter } from './lib/labels.js?v=20261215b';
+import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261215c';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey } from './lib/parse.js?v=20261215c';
+import { readFile } from './lib/import.js?v=20261215c';
+import { createLabelPrinter } from './lib/labels.js?v=20261215c';
+import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing } from './lib/active.js?v=20261215c';
+import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261215c';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
-} from './lib/auth.js?v=20261215b';
+} from './lib/auth.js?v=20261215c';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -107,6 +109,8 @@ const ST = {
   current: null,
   lastScan: null,
   boardTab: 'pending',
+  boardMode: 'today',      // 'today' 오늘 목록 / 'past' 지난 송장
+  day: kstDateKey(),       // 출고 목록 기준일 (한국 시간)
   batch: '',
   stockSearch: '',
   stockSort: 'sku',
@@ -417,8 +421,12 @@ function shipmentOf(tracking) {
   return ST.shipments.find((s) => s.tracking_no === tracking);
 }
 function batchList() {
+  /* 오늘 목록(마감 포함)에 있는 배지만 고른다. 지난 배치는 지난 송장에서 본다. */
   const set = new Set();
-  ST.shipments.forEach((s) => { if (s.batch_label) set.add(s.batch_label); });
+  const split = splitShipments(ST.shipments, refreshDay());
+  split.todayOpen.concat(split.todayDone, split.todayClosed).forEach((s) => {
+    if (s.batch_label) set.add(s.batch_label);
+  });
   return Array.from(set).sort().reverse();
 }
 
@@ -453,20 +461,51 @@ function renderCurrentView(quiet) {
 /* ---------------- 출고 검수 ---------------- */
 
 function renderOutbound() {
+  refreshDay();
   renderBatchSelect();
   renderTicket();
   renderBoard();
   renderMetaLine();
 }
 
+/* 날짜가 바뀌었으면 기준일을 옮긴다. 지난 날짜 송장은 자동으로 목록에서 빠진다. */
+function refreshDay() {
+  const day = kstDateKey();
+  if (day && day !== ST.day) {
+    ST.day = day;
+    if (ST.current && !isActiveToday(ST.current.shipment, day)) { ST.current = null; ST.lastScan = null; }
+    ST.boardMode = 'today';
+    ST.boardTab = 'pending';
+  }
+  return ST.day;
+}
+
+function splitScope() {
+  return splitShipments(scopedShipments(), refreshDay());
+}
+
+function canCloseDay() {
+  return can('can_outbound') || can('can_adjust_stock');
+}
+
+/* 오늘 목록에 실제로 보이는 대기 건. 마감한 날에는 송장번호 없는 미발송 주문만 남는다. */
+function visibleTodayPending(split) {
+  const rows = split ? split.todayOpen : [];
+  if (!dayCloseInfo((split && split.day) || ST.day)) return rows;
+  return rows.filter((s) => isTrackingMissing(s));
+}
+
 function renderMetaLine() {
   const el = $('#lastImport');
   if (!el) return;
-  if (!ST.shipments.length) { el.textContent = ''; return; }
-  const latest = ST.shipments.reduce((a, b) => (new Date(a.created_at) >= new Date(b.created_at) ? a : b));
+  const split = splitScope();
+  const today = split.todayOpen.concat(split.todayDone);
+  if (!today.length) { el.textContent = ''; return; }
+  const latest = today.reduce((a, b) => (new Date(a.created_at) >= new Date(b.created_at) ? a : b));
   const batch = latest.batch_label || '';
-  const count = ST.shipments.filter((s) => (s.batch_label || '') === batch).length;
-  el.textContent = '최근 등록 ' + fmtDateTime(latest.created_at) + ' / ' + (batch || '배치 없음') + ' ' + count + '건';
+  const count = today.filter((s) => (s.batch_label || '') === batch).length;
+  const label = kstDateKey(latest.created_at) === ST.day ? '오늘 등록 ' : '최근 등록 ';
+  el.textContent = label + fmtDateTime(latest.created_at) + ' / ' + (batch || '배치 없음') + ' ' + count + '건';
 }
 
 function renderBatchSelect() {
@@ -487,8 +526,27 @@ function scopedShipments() {
 }
 
 function ticketEmptyHtml() {
-  const has = ST.shipments.length > 0;
+  const split = splitShipments(ST.shipments, refreshDay());
+  const visible = visibleTodayPending(split);
+  const has = split.todayOpen.length + split.todayDone.length > 0;
+  const closeInfo = dayCloseInfo(split.day);
+  if (closeInfo && !visible.length && split.todayOpen.length) {
+    return '<div class="ticket empty"><div class="empty-state">' +
+      '<div class="es-icon">' + ICON.check + '</div>' +
+      '<div class="empty-title">오늘 목록을 마감했습니다</div>' +
+      '<div class="empty-sub">마감한 ' + (closeInfo.count || split.todayOpen.length) + '건은 목록에서 내려 있습니다. 마감 취소를 누르면 다시 보이고, 새 명세를 올리면 목록이 다시 열립니다.</div>' +
+      '<div class="dropzone" id="dropZone">명세 엑셀을 여기에 놓으면 오늘 목록이 다시 열립니다</div>' +
+      '</div></div>';
+  }
   if (!has) {
+    if (split.pastOpen.length) {
+      return '<div class="ticket empty"><div class="empty-state">' +
+        '<div class="es-icon">' + ICON.box + '</div>' +
+        '<div class="empty-title">오늘 목록에 남은 송장이 없습니다</div>' +
+        '<div class="empty-sub">지난 날짜 송장 ' + split.pastOpen.length + '건은 오늘 목록에서 빠져 있고, 진행 현황의 <b>지난 ' + split.pastOpen.length + '</b> 에서 열어 볼 수 있습니다. 오늘 명세를 올리면 여기서 검수를 시작합니다.</div>' +
+        '<div class="dropzone" id="dropZone">명세 엑셀을 여기에 놓으면 오늘 송장으로 등록됩니다</div>' +
+        '</div></div>';
+    }
     return '<div class="ticket empty"><div class="empty-state">' +
       '<div class="es-icon">' + ICON.box + '</div>' +
       '<div class="empty-title">명세를 올려 검수를 시작하세요</div>' +
@@ -504,14 +562,22 @@ function ticketEmptyHtml() {
   return '<div class="ticket empty"><div class="empty-state">' +
     '<div class="es-icon">' + ICON.scan + '</div>' +
     '<div class="empty-title">송장을 스캔하세요</div>' +
-    '<div class="empty-sub">운송장 바코드를 읽으면 수하인과 품목이 바로 뜹니다. 이어서 상품 바코드를 스캔하세요.</div>' +
+    '<div class="empty-sub">운송장 바코드를 읽으면 수하인과 품목이 바로 뜨립니다. 이어서 상품 바코드를 스캔하세요.</div>' +
     '<div class="dropzone" id="dropZone">엑셀 파일을 끌어다 놓으면 명세를 추가할 수 있습니다</div>' +
     '</div></div>';
 }
-
 function badgeHtml(tag) {
   if (!tag) return '';
   return '<span class="badge tag">' + esc(tag) + '</span>';
+}
+
+/* 오늘 목록에 없는 송장을 열었을 때 이유를 달아 준다 */
+function ticketDayBadge(ship) {
+  const state = dayState(ship, refreshDay());
+  if (state === 'past') return '<span class="badge tag">지난 날짜 송장</span>';
+  if (state === 'closed') return '<span class="badge tag">목록 마감</span>';
+  if (state === 'untracked') return '<span class="badge blue">송장번호 없음</span>';
+  return '';
 }
 
 function renderTicket() {
@@ -555,6 +621,7 @@ function renderTicket() {
         (ship.tags || []).map(badgeHtml).join('') +
         '<span class="badge neutral">검수 중</span>' +
         (ship.batch_label ? '<span class="badge neutral">' + esc(ship.batch_label) + '</span>' : '') +
+        ticketDayBadge(ship) +
       '</div>' +
       '<div class="ticket-progress"><b>' + totalScanned + '</b> / ' + totalRequired + '</div>' +
     '</div>' +
@@ -580,58 +647,97 @@ function renderTicket() {
 function renderBoard() {
   const wrap = $('#boardWrap');
   if (!wrap) return;
-  const today = todayKey();
-  const scoped = scopedShipments();
-  const todays = scoped.filter((s) => localDateKey(s.created_at) === today);
-  const scope = todays.length ? todays : scoped;
-  const total = scope.length;
-  const done = scope.filter((s) => s.status === 'completed').length;
-  const wait = total - done;
-  const pct = total ? Math.round((done / total) * 100) : 0;
-  const scopeLabel = todays.length ? today : (scoped.length ? '전체 기간' : today);
+  const split = splitScope();
+  const day = split.day;
+  const past = ST.boardMode === 'past';
+  const closeInfo = dayCloseInfo(day);
+  const closedCount = closeInfo ? (closeInfo.count || 0) : 0;
+  const dayClosed = closedCount > 0 || split.todayClosed.length > 0;
 
-  const pending = scope.filter((s) => s.status === 'pending')
+  const openRows = split.todayOpen.slice()
     .sort((a, b) => new Date(a.created_at) - new Date(b.created_at) || String(a.tracking_no).localeCompare(String(b.tracking_no)));
-  const completed = scope.filter((s) => s.status === 'completed')
+  /* 목록을 마감했으면 오늘 대기 건은 목록에서 내린다. 송장번호 없는 미발송 주문은 그대로 둔다. */
+  const pending = visibleTodayPending(split);
+  const completed = split.todayDone.slice()
     .sort((a, b) => new Date(b.completed_at || b.created_at) - new Date(a.completed_at || a.created_at));
+  const pastOpen = split.pastOpen.slice()
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at) || String(b.tracking_no).localeCompare(String(a.tracking_no)));
+
+  const total = past ? pastOpen.length + split.pastDone.length : openRows.length + completed.length;
+  const done = past ? split.pastDone.length : completed.length;
+  const wait = past ? pastOpen.length : pending.length;
+  const pct = total ? Math.round((done / total) * 100) : 0;
 
   const activeTracking = ST.current ? ST.current.shipment.tracking_no : null;
 
-  function prow(s) {
+  function prow(s, showDate) {
     const items = itemsOf(s.tracking_no);
     const scanned = items.reduce((a, b) => a + Math.min(b.scanned_qty, b.required_qty), 0);
     const qty = items.reduce((a, b) => a + b.required_qty, 0) || s.total_qty;
+    const noTracking = isTrackingMissing(s);
+    const sub = noTracking
+      ? '<span class="prow-warn">송장번호 없음</span>' + (s.tracking_no ? ' <span class="mono">' + esc(s.tracking_no) + '</span>' : '')
+      : esc(s.tracking_no);
     return '<div class="prow ' + (activeTracking === s.tracking_no ? 'active' : '') + '" data-tracking="' + esc(s.tracking_no) + '" role="button" tabindex="0">' +
       '<div class="prow-main">' +
         '<div class="prow-line"><span class="prow-name">' + esc(s.recipient || '수하인 없음') + '</span>' +
           (s.tags || []).map((t) => '<span class="badge tag" style="height:18px;font-size:10.5px">' + esc(t) + '</span>').join('') +
+          (s.archived_at ? '<span class="badge neutral" style="height:18px;font-size:10.5px">마감</span>' : '') +
         '</div>' +
-        '<div class="prow-sub">' + esc(s.tracking_no) + '</div>' +
+        '<div class="prow-sub">' + (showDate ? '<span class="prow-date">' + esc(fmtDateTime(s.created_at)) + '</span> ' : '') + sub + '</div>' +
       '</div>' +
       '<div class="prow-prog ' + (s.status === 'completed' ? 'done' : '') + '">' + (s.status === 'completed' ? '완료' : scanned + '/' + qty) + '</div>' +
     '</div>';
   }
 
   let listHtml = '';
-  if (ST.boardTab === 'pending') {
-    listHtml = pending.length ? pending.map(prow).join('') : '<div class="empty-line">대기 중인 송장이 없습니다</div>';
+  if (past) {
+    listHtml = pastOpen.length ? pastOpen.slice(0, 100).map((s) => prow(s, true)).join('') : '<div class="empty-line">지난 날짜에 남은 송장이 없습니다</div>';
+  } else if (ST.boardTab === 'pending') {
+    listHtml = pending.length ? pending.map((s) => prow(s, false)).join('') : '<div class="empty-line">' + (dayClosed ? '오늘 목록을 마감했습니다' : '오늘 대기 중인 송장이 없습니다') + '</div>';
   } else {
-    listHtml = completed.length ? completed.slice(0, 60).map(prow).join('') : '<div class="empty-line">완료된 송장이 없습니다</div>';
+    listHtml = completed.length ? completed.slice(0, 60).map((s) => prow(s, false)).join('') : '<div class="empty-line">오늘 완료된 송장이 없습니다</div>';
+  }
+
+  const headLabel = past ? '지난' : day;
+  const modeBtn = past
+    ? '<button class="btab head" data-mode="today" type="button">오늘 목록</button>'
+    : '<button class="btab head" data-mode="past" type="button">지난 ' + split.pastOpen.length + '</button>';
+
+  let footHtml = '';
+  if (past) {
+    footHtml = '<div class="board-foot"><span class="dim small">지난 날짜 송장은 오늘 목록에 나오지 않습니다. 여기서 열어 검수할 수 있고, 완료한 건은 내역에 남습니다.</span></div>';
+  } else {
+    const closedPend = split.todayClosed.length;
+    const shown = closedPend || closedCount;
+    footHtml = '<div class="board-foot">' +
+      '<span class="dim small">' +
+        (shown ? '오늘 ' + shown + '건 목록 마감됨' : '자정이 지나면 오늘 이전 송장은 목록에서 빠집니다') +
+      '</span>' +
+      '<span class="board-foot-actions">' +
+        (shown && canCloseDay() ? '<button class="btn ghost small" data-act="reopen-day" type="button">마감 취소</button>' : '') +
+        (canCloseDay() && !shown && pending.length ? '<button class="btn ghost small" data-act="close-day" type="button">오늘 목록 마감</button>' : '') +
+      '</span>' +
+    '</div>';
   }
 
   wrap.innerHTML = '<div class="panel board">' +
-    '<div class="board-head"><span class="board-title">진행 현황</span><span class="board-date">' + esc(scopeLabel) + '</span></div>' +
+    '<div class="board-head"><span class="board-title">' + (past ? '지난 송장' : '진행 현황') + '</span>' +
+      '<span class="board-side"><span class="board-date">' + esc(headLabel) + '</span>' + modeBtn + '</span>' +
+    '</div>' +
     '<div class="stats">' +
-      '<div class="stat"><b>' + total + '</b><span>전체</span></div>' +
+      '<div class="stat"><b>' + total + '</b><span>' + (past ? '지난 전체' : '전체') + '</span></div>' +
       '<div class="stat ok"><b>' + done + '</b><span>출고 완료</span></div>' +
       '<div class="stat wait"><b>' + wait + '</b><span>남은 송장</span></div>' +
     '</div>' +
     '<div class="bar"><i style="width:' + pct + '%"></i></div>' +
-    '<div class="board-tabs">' +
-      '<button class="btab ' + (ST.boardTab === 'pending' ? 'active' : '') + '" data-tab="pending">대기 ' + pending.length + '</button>' +
-      '<button class="btab ' + (ST.boardTab === 'done' ? 'active' : '') + '" data-tab="done">완료 ' + completed.length + '</button>' +
-    '</div>' +
+    (past ? '' :
+      '<div class="board-tabs">' +
+        '<button class="btab ' + (ST.boardTab === 'pending' ? 'active' : '') + '" data-tab="pending">대기 ' + pending.length + '</button>' +
+        '<button class="btab ' + (ST.boardTab === 'done' ? 'active' : '') + '" data-tab="done">완료 ' + completed.length + '</button>' +
+      '</div>') +
     '<div class="plist">' + listHtml + '</div>' +
+    footHtml +
   '</div>';
 }
 
@@ -646,7 +752,8 @@ async function loadShipment(tracking) {
 }
 
 function nextPending() {
-  const scoped = scopedShipments().filter((s) => s.status === 'pending');
+  /* 자동으로 다음 송장을 열 때도 오늘 목록 안에서만 고른다 */
+  const scoped = visibleTodayPending(splitScope()).slice();
   const current = ST.current ? ST.current.shipment.tracking_no : null;
   const sorted = scoped.sort((a, b) => new Date(a.created_at) - new Date(b.created_at) || String(a.tracking_no).localeCompare(String(b.tracking_no)));
   const idx = sorted.findIndex((s) => s.tracking_no === current);
@@ -692,6 +799,15 @@ async function handleScan(raw) {
   if (ship) {
     if (ship.status === 'completed') {
       scanError('이미 출고 완료', '운송장 ' + ship.tracking_no + ' / 완료 ' + fmtDateTime(ship.completed_at));
+      return;
+    }
+    const state = dayState(ship, refreshDay());
+    if (state === 'past') {
+      scanError('지난 날짜 송장', '오늘 목록에 없는 송장입니다. 진행 현황의 지난 송장에서 열어 검수하세요. (' + ship.tracking_no + ')');
+      return;
+    }
+    if (state === 'closed' || (state === 'today' && dayCloseInfo(ST.day))) {
+      scanError('목록에서 내린 송장', '오늘 목록을 마감해 빠진 송장입니다. 마감 취소를 누르면 다시 열립니다. (' + ship.tracking_no + ')');
       return;
     }
     if (ST.current && ST.current.shipment.tracking_no === ship.tracking_no) {
@@ -794,6 +910,76 @@ async function finishShipment() {
   }
   renderOutbound();
   setTimeout(focusScan, 60);
+}
+
+/* ---------------- 일일 자동 마감 ---------------- */
+
+/* 오늘 대기 목록 중 송장번호가 있는 건을 화면 목록에서 내린다. DB 행은 지우지 않는다. */
+async function closeDay() {
+  if (!canCloseDay()) { toast(forbiddenMessage('can_outbound'), 'err', 4000); return; }
+  const split = splitShipments(ST.shipments, refreshDay());
+  const closable = split.todayOpen.filter((s) => !isTrackingMissing(s)).length;
+  const keep = split.todayOpen.length - closable;
+  if (!closable) { toast('마감할 송장이 없습니다', 'err'); return; }
+
+  const ok = await confirmModal({
+    title: '오늘 목록 마감',
+    sub: ST.day,
+    message: '오늘 대기 중인 송장 ' + closable + '건을 목록에서 내립니다.',
+    detail: (keep ? '송장번호가 없는 미발송 주문 ' + keep + '건은 그대로 남습니다. ' : '') +
+      '송장과 재고는 지우지 않고 내역에 그대로 남습니다. 마감 취소로 되립니다. 자정이 지나면 모든 기기에서 어차피 빠집니다.',
+    okText: '마감'
+  });
+  if (!ok) return;
+
+  markDayClosed(ST.day, closable);
+  ST.boardMode = 'today';
+  ST.boardTab = 'pending';
+  if (ST.current && !isTrackingMissing(ST.current.shipment) && dayState(ST.current.shipment, ST.day) === 'today') {
+    ST.current = null;
+    ST.lastScan = null;
+  }
+  renderOutbound();
+  toast('오늘 송장 ' + closable + '건을 목록에서 내렸습니다. 내역과 지난 송장에 남아 있습니다', 'ok', 4200);
+  setTimeout(focusScan, 40);
+}
+
+async function reopenDay() {
+  if (!canCloseDay()) { toast(forbiddenMessage('can_outbound'), 'err', 4000); return; }
+  const info = dayCloseInfo(refreshDay());
+  if (!info) { toast('되돌릴 마감이 없습니다', 'err'); return; }
+
+  const ok = await confirmModal({
+    title: '마감 취소',
+    sub: ST.day,
+    message: '오늘 마감한 송장 ' + (info.count || 0) + '건을 오늘 목록으로 되돌립니다.',
+    okText: '되돌리기'
+  });
+  if (!ok) return;
+
+  markDayOpen(ST.day);
+  renderOutbound();
+  toast('오늘 목록을 다시 열었습니다', 'ok', 3200);
+  setTimeout(focusScan, 40);
+}
+
+/* 화면을 켜 둔 채 자정이 지나도 목록이 알아서 넘어가게 한다 */
+let dayWatchTimer = null;
+function startDayWatch() {
+  const check = () => {
+    const day = kstDateKey();
+    if (!day || day === ST.day) return;
+    const before = ST.day;
+    ST.day = day;
+    ST.boardMode = 'today';
+    ST.boardTab = 'pending';
+    if (ST.current && !isActiveToday(ST.current.shipment, day)) { ST.current = null; ST.lastScan = null; }
+    if (ST.view === 'outbound') renderOutbound();
+    toast('날짜가 바뀌었습니다. ' + before + ' 이전 송장은 오늘 목록에서 빠졌습니다', 'ok', 5000);
+  };
+  if (dayWatchTimer) clearInterval(dayWatchTimer);
+  dayWatchTimer = setInterval(check, 20000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
 }
 
 async function undoLastScan() {
@@ -1053,6 +1239,7 @@ function openImportReview(parsed) {
     try {
       const result = await ST.store.importShipments(parsed.shipments, label);
       ST.importing = false;
+      markDayOpen(ST.day);   // 새 명세를 올리면 오늘 목록을 다시 연다
       await reload();
       writeJson(META_KEY, { file: parsed.fileName, at: new Date().toISOString(), count: parsed.shipments.length });
       ST.batch = label || '';
@@ -1906,6 +2093,15 @@ function bindGlobal() {
   });
 
   $('#boardWrap').addEventListener('click', (e) => {
+    const mode = e.target.closest('[data-mode]');
+    if (mode) { ST.boardMode = mode.dataset.mode; renderBoard(); return; }
+    const act = e.target.closest('[data-act]');
+    if (act) {
+      const name = act.dataset.act;
+      if (name === 'close-day') closeDay();
+      else if (name === 'reopen-day') reopenDay();
+      return;
+    }
     const tab = e.target.closest('[data-tab]');
     if (tab) { ST.boardTab = tab.dataset.tab; renderBoard(); return; }
     const row = e.target.closest('[data-tracking]');
@@ -2401,6 +2597,7 @@ async function handleLogin(event) {
 async function init() {
   bindGlobal();
   startClock();
+  startDayWatch();
   if (cfg.url && cfg.key && window.supabase) {
     ST.client = createWmsClient(cfg.url, cfg.key);
     ST.client.auth.onAuthStateChange((event) => {

@@ -392,6 +392,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 .board-head { display: flex; align-items: baseline; justify-content: space-between; padding: 14px 16px 8px; }
 .board-title { font-size: 13px; font-weight: 700; letter-spacing: 0.01em; }
 .board-date { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.board-side { display: flex; align-items: baseline; gap: 6px; }
+.btab.head { border: 1px solid var(--line-soft); padding: 3px 7px; font-size: 11.5px; }
+.btab.head:hover { background: #eef1f4; color: var(--ink); }
 
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); }
 .stat { padding: 12px 16px; border-right: 1px solid var(--line-soft); }
@@ -429,6 +432,15 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 .prow-sub { font-family: var(--mono); font-size: 11.5px; color: var(--muted); margin-top: 2px; }
 .prow-prog { font-family: var(--mono); font-size: 12px; color: var(--ink-2); white-space: nowrap; }
 .prow-prog.done { color: var(--ok); }
+.prow-warn { color: var(--warn); font-family: "Pretendard Variable", Pretendard, sans-serif; font-weight: 600; }
+.prow-date { color: var(--muted); }
+
+.board-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 16px 12px; border-top: 1px solid var(--line-soft); flex-wrap: wrap;
+}
+.board-foot .dim { max-width: 60%; }
+.board-foot-actions { display: flex; gap: 6px; margin-left: auto; }
 
 .empty-line { padding: 22px 16px; text-align: center; color: var(--muted); font-size: 13px; }
 
