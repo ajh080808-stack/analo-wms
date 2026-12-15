@@ -1,10 +1,14 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261215a';
-import { parseItemName, splitTag, norm, resolveProduct, suggestProduct, skuKey } from './lib/parse.js?v=20261215a';
-import { readFile } from './lib/import.js?v=20261215a';
-import { createLabelPrinter } from './lib/labels.js?v=20261215a';
+import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261215b';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey } from './lib/parse.js?v=20261215b';
+import { readFile } from './lib/import.js?v=20261215b';
+import { createLabelPrinter } from './lib/labels.js?v=20261215b';
+import {
+  PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
+  createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
+} from './lib/auth.js?v=20261215b';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -91,6 +95,11 @@ const ST = {
   view: 'outbound',
   store: null,
   storeError: null,
+  client: null,
+  user: null,
+  perms: null,
+  accounts: [],
+  accountsBusy: false,
   products: [],
   aliases: [],
   shipments: [],
@@ -111,6 +120,62 @@ const ST = {
 };
 
 let modalDepth = 0;
+
+/* ---------------- 권한 ---------------- */
+
+function isCloud() { return storeMode() === 'cloud'; }
+
+/* 화면 제한용. 실제 차단은 DB 의 RLS 와 함수가 한다. */
+function can(perm) {
+  if (!ST.client) return true;        // 로컬 모드
+  if (!ST.perms) return false;        // 권한 확인 전
+  return !!ST.perms[perm];
+}
+
+function requirePerm(perm) {
+  if (can(perm)) return true;
+  toast(forbiddenMessage(perm), 'err', 4000);
+  return false;
+}
+
+/* DB 함수가 돌려준 오류를 화면 문구로 */
+function rpcErrorText(res) {
+  if (!res) return '잠시 후 다시 시도하세요';
+  if (res.error === 'forbidden') return forbiddenMessage(res.need);
+  if (res.error === 'exception') return res.message || '처리하지 못했습니다';
+  const map = {
+    unknown_tracking: '운송장을 찾을 수 없습니다',
+    already_completed: '이미 처리된 송장입니다',
+    item_not_found: '품목을 찾을 수 없습니다',
+    over_qty: '수량을 초과했습니다',
+    unknown_sku: '상품을 찾을 수 없습니다',
+    zero_qty: '수량을 입력하세요'
+  };
+  return map[res.error] || String(res.error || '잠시 후 다시 시도하세요');
+}
+
+const PERM_TABS = { outbound: 'can_outbound', inbound: 'can_inbound', accounts: 'is_admin' };
+
+function viewAllowed(view) {
+  const need = PERM_TABS[view];
+  return need ? can(need) : true;
+}
+
+function firstAllowedView() {
+  const order = ['outbound', 'inbound', 'stock', 'logs', 'accounts', 'settings'];
+  for (let i = 0; i < order.length; i++) if (viewAllowed(order[i])) return order[i];
+  return 'settings';
+}
+
+/* data-perm 이 붙은 요소는 권한이 없으면 감춘다. data-perm2 는 함께 필요한 권한. */
+function applyPermissions() {
+  $$('[data-perm]').forEach((el) => {
+    let show = can(el.dataset.perm);
+    if (show && el.dataset.perm2) show = can(el.dataset.perm2);
+    el.hidden = !show;
+  });
+}
+
 
 const labelPrinter = createLabelPrinter({ toast: (m, k, ms) => toast(m, k, ms) });
 
@@ -275,7 +340,7 @@ function confirmModal(opts) {
 
 function makeStore() {
   if (cfg && cfg.url && cfg.key && window.supabase) {
-    return createCloudStore(cfg.url, cfg.key);
+    return createCloudStore(cfg.url, cfg.key, { client: ST.client });
   }
   return createLocalStore();
 }
@@ -360,8 +425,9 @@ function batchList() {
 /* ---------------- 화면 전환 ---------------- */
 
 function setView(view) {
+  if (!viewAllowed(view)) view = firstAllowedView();
   ST.view = view;
-  ['outbound', 'inbound', 'stock', 'logs', 'settings'].forEach((v) => {
+  ['outbound', 'inbound', 'stock', 'logs', 'accounts', 'settings'].forEach((v) => {
     const el = document.getElementById('view-' + v);
     if (el) el.hidden = v !== view;
   });
@@ -370,6 +436,7 @@ function setView(view) {
   if (view === 'logs') { refreshLogs().catch(() => {}); }
   if (view === 'inbound') { loadRecentIn().catch(() => {}); }
   if (view === 'settings') { fillSettings(); }
+  if (view === 'accounts') { loadAccounts().catch(() => {}); }
   window.scrollTo({ top: 0 });
   renderCurrentView();
   setTimeout(focusScan, 40);
@@ -379,6 +446,7 @@ function renderCurrentView(quiet) {
   if (ST.view === 'outbound') { renderOutbound(); }
   else if (ST.view === 'inbound') { renderInbound(); }
   else if (ST.view === 'stock') { renderStock(); }
+  else if (ST.view === 'accounts') { renderAccounts(); }
   else if (ST.view === 'settings') { renderSettingsMeta(); }
 }
 
@@ -587,9 +655,14 @@ function nextPending() {
 }
 
 function findShipmentByCode(code) {
-  const key = String(code || '').replace(/[\s-]/g, '');
-  if (!key) return null;
-  return ST.shipments.find((s) => String(s.tracking_no).replace(/[\s-]/g, '') === key) || null;
+  const list = scanCandidates(code);
+  for (let i = 0; i < list.length; i++) {
+    const key = String(list[i]).replace(/[\s-]/g, '');
+    if (!key) continue;
+    const hit = ST.shipments.find((s) => String(s.tracking_no).replace(/[\s-]/g, '') === key);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 function looksLikeTracking(code) {
@@ -605,7 +678,7 @@ function scanError(title, sub) {
 function scanResetHint(text) {
   const hint = $('#scanHint');
   if (hint) {
-    hint.textContent = text || '스캐너는 Enter로 전송됩니다. 화면 아무 곳을 눌러도 입력창으로 돌아갑니다.';
+    hint.textContent = text || '스캐너는 Enter로 전송됩니다. 윈도우가 한글 입력 상태여도 영문으로 읽어 냅니다. 화면 아무 곳을 눌러도 입력창으로 돌아옵니다.';
     hint.className = 'scan-hint';
   }
 }
@@ -633,16 +706,24 @@ async function handleScan(raw) {
     return;
   }
 
-  const resolved = resolveProduct(code, ST.products, ST.aliases);
+  const resolved = resolveProductScan(code, ST.products, ST.aliases);
   if (!resolved) {
     if (looksLikeTracking(code)) {
       scanError('등록되지 않은 송장', '명세에 없는 운송장번호입니다. ' + code);
     } else {
-      scanError('등록되지 않은 코드', code + ' 에 연결된 상품이 없습니다. 재고 화면에서 상품이나 별칭으로 등록하세요.');
+      const shown = scanCandidates(code).join(' / ');
+      scanError('등록되지 않은 코드', shown + ' 에 연결된 상품이 없습니다. 재고 화면에서 상품이나 별칭으로 등록하세요.');
     }
     return;
   }
   const product = resolved.product;
+  if (resolved.decoded) {
+    const hint = $('#scanHint');
+    if (hint) {
+      hint.textContent = '한글 입력을 영문으로 읽었습니다: ' + resolved.original + ' → ' + resolved.code;
+      hint.className = 'scan-hint';
+    }
+  }
 
   if (!ST.current) {
     scanError('먼저 송장을 스캔하세요', product.name + ' / ' + product.sku);
@@ -667,7 +748,7 @@ async function handleScan(raw) {
   if (!res || !res.ok) {
     if (res && res.error === 'already_completed') { scanError('이미 출고 완료', '다른 기기에서 먼저 확정된 송장입니다'); await reload(); renderOutbound(); return; }
     if (res && res.error === 'over_qty') { scanError('수량 초과', product.name); return; }
-    scanError('스캔을 저장하지 못했습니다', (res && res.error) || '잠시 후 다시 시도하세요');
+    scanError('스캔을 저장하지 못했습니다', rpcErrorText(res));
     return;
   }
 
@@ -717,6 +798,7 @@ async function finishShipment() {
 
 async function undoLastScan() {
   if (!ST.lastScan || !ST.store) return;
+  if (!requirePerm('can_outbound')) return;
   const { tracking, itemId, prevQty } = ST.lastScan;
   const res = await ST.store.setItemQty(tracking, itemId, prevQty);
   if (!res || !res.ok) { toast('되돌리지 못했습니다', 'err'); return; }
@@ -731,6 +813,7 @@ async function undoLastScan() {
 
 function openManualQty() {
   if (!ST.current) return;
+  if (!requirePerm('can_outbound')) return;
   const ship = ST.current.shipment;
   const items = ST.current.items;
   const body = document.createElement('div');
@@ -769,6 +852,7 @@ function openManualQty() {
 }
 
 async function mapItemSku(item) {
+  if (!requirePerm('can_outbound')) return;
   const group = { names: [item.raw_item_name], display: item.clean_item_name, sku: null, suggest: suggestProduct(item.clean_item_name) };
   const product = await pickProduct(group);
   if (!product) return;
@@ -869,7 +953,7 @@ function openImportReview(parsed) {
     (tags.size ? '<div class="ticket-tags">' + Array.from(tags).map((t) => '<span class="badge tag">' + esc(t) + '</span>').join('') + ' 태그가 붙은 품목은 검수 화면에 표시됩니다.</div>' : '') +
     '<div class="review-bar">' +
       '<div class="review-status" id="reviewStatus"></div>' +
-      '<button class="btn small" id="btnAutoCreate">제안 SKU로 일괄 생성</button>' +
+      '<button class="btn small" id="btnAutoCreate"' + (can('can_manage_products') ? '' : ' hidden') + '>제안 SKU로 일괄 생성</button>' +
     '</div>' +
     '<div class="review-list" id="reviewList"></div>' +
     '<div class="muted small" style="margin-top:10px">같은 상품의 표기가 여러 개면 한 줄로 묶었습니다. 연결하면 그 표기들이 모두 별칭으로 저장되어 다음 명세부터 자동으로 잡힙니다.</div>';
@@ -887,7 +971,6 @@ function openImportReview(parsed) {
   const statusEl = $('#reviewStatus', body);
   const importBtn = $('#btnDoImport', m.el);
   const autoBtn = $('#btnAutoCreate', body);
-
   function renderGroups() {
     listEl.innerHTML = groups.map((g, i) => {
       const mapped = !!g.sku;
@@ -1005,7 +1088,7 @@ function pickProduct(group) {
     const suggest = group.suggest || suggestProduct((group.names && group.names[0]) || group.display);
     const body = document.createElement('div');
     body.innerHTML =
-      '<div class="tabs-mini"><button class="active" data-tab="existing">기존 상품에 연결</button><button data-tab="new">새 상품 만들기</button></div>' +
+      '<div class="tabs-mini"><button class="active" data-tab="existing">기존 상품에 연결</button><button data-tab="new"' + (can('can_manage_products') ? '' : ' hidden') + '>새 상품 만들기</button></div>' +
       '<div data-pane="existing">' +
         '<div class="search" style="min-width:0"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input class="input" data-search placeholder="SKU, 상품명, 별칭 검색" /></div>' +
         '<div class="pick-list" data-list></div>' +
@@ -1094,17 +1177,19 @@ function pickProduct(group) {
 async function handleInScan(raw) {
   const code = String(raw == null ? '' : raw).trim();
   if (!code || !ST.store) return;
-  const resolved = resolveProduct(code, ST.products, ST.aliases);
+  if (!requirePerm('can_inbound')) return;
+  const resolved = resolveProductScan(code, ST.products, ST.aliases);
   if (!resolved) {
-    flashErr('등록되지 않은 코드', code);
+    flashErr('등록되지 않은 코드', scanCandidates(code).join(' / '));
     renderLastIn(null, code);
     return;
   }
   const qty = Math.max(1, parseInt($('#inQty').value, 10) || 1);
   const res = await ST.store.receive(resolved.product.sku, qty, '스캔 입고');
-  if (!res || !res.ok) { flashErr('입고 실패', (res && res.error) || ''); return; }
+  if (!res || !res.ok) { flashErr('입고 실패', rpcErrorText(res)); return; }
   applySnapshot(ST.store.snapshot());
-  flashOk('입고', resolved.product.name + ' +' + qty + ' / 현재고 ' + res.stock);
+  flashOk('입고', resolved.product.name + ' +' + qty + ' / 현재고 ' + res.stock +
+    (resolved.decoded ? ' / ' + resolved.original + ' → ' + resolved.code : ''));
   renderLastIn(resolved.product, null, qty, res.stock);
   renderInbound();
   await loadRecentIn();
@@ -1159,6 +1244,7 @@ async function loadRecentIn() {
 }
 
 async function bulkReceive() {
+  if (!requirePerm('can_inbound')) return;
   const sku = $('#bulkSku').value;
   const qty = parseInt($('#bulkQty').value, 10);
   const note = ($('#bulkNote').value || '').trim();
@@ -1222,10 +1308,10 @@ function renderStock() {
       '<td class="num"><span class="stock-val ' + stockClass + '">' + p.stock + '</span></td>' +
       '<td class="num">' + aliases.length + '</td>' +
       '<td class="actions">' +
-        '<button class="btn small ghost" data-act="label">바코드</button>' +
-        '<button class="btn small ghost" data-act="aliases">' + (expanded ? '닫기' : '별칭') + '</button>' +
-        '<button class="btn small ghost" data-act="adjust">조정</button>' +
-        '<button class="btn small ghost" data-act="edit">수정</button>' +
+        (can('can_print_label') ? '<button class="btn small ghost" data-act="label">바코드</button>' : '') +
+        (can('can_manage_products') ? '<button class="btn small ghost" data-act="aliases">' + (expanded ? '닫기' : '별칭') + '</button>' : '') +
+        (can('can_adjust_stock') ? '<button class="btn small ghost" data-act="adjust">조정</button>' : '') +
+        (can('can_manage_products') ? '<button class="btn small ghost" data-act="edit">수정</button>' : '') +
       '</td>' +
     '</tr>';
     if (expanded) {
@@ -1268,6 +1354,7 @@ function syncPickUi() {
 async function addAliasFromInput(sku) {
   const input = $('[data-alias-input]');
   if (!input) return;
+  if (!can('can_manage_products') && !can('can_outbound')) { toast(forbiddenMessage('can_manage_products'), 'err', 4000); return; }
   const value = (input.value || '').trim();
   if (!value) return;
   try {
@@ -1284,12 +1371,13 @@ async function addAliasFromInput(sku) {
 function openProductModal(product) {
   const isNew = !product;
   const p = product || { sku: '', name: '', stock: 0, memo: '' };
+  const canStock = can('can_adjust_stock');
   const body = document.createElement('div');
   body.innerHTML =
     '<div class="form-grid">' +
       '<label class="field"><span>SKU (바코드로도 사용)</span><input class="input mono" data-sku value="' + esc(p.sku) + '"' + (isNew ? '' : ' readonly') + ' /></label>' +
       '<label class="field"><span>상품명</span><input class="input" data-name value="' + esc(p.name) + '" /></label>' +
-      '<label class="field"><span>' + (isNew ? '초기 재고' : '현재고 (직접 수정 시 조정 로그가 남습니다)') + '</span><input class="input mono" type="number" data-stock value="' + p.stock + '" /></label>' +
+      '<label class="field"><span>' + (isNew ? '초기 재고' : '현재고') + (canStock ? ' (직접 수정 시 조정 로그가 남습니다)' : ' (재고 수정 권한 없음)') + '</span><input class="input mono" type="number" data-stock value="' + p.stock + '"' + (canStock ? '' : ' readonly') + ' /></label>' +
       '<label class="field"><span>메모</span><input class="input" data-memo value="' + esc(p.memo || '') + '" /></label>' +
     '</div>' +
     '<div class="muted small" style="margin-top:10px">SKU는 영문, 숫자, 하이픈을 권장합니다. 스캐너로 이 값을 그대로 읽힐 수 있습니다.</div>';
@@ -1333,13 +1421,13 @@ function openProductModal(product) {
     try {
       if (isNew) {
         if (ST.products.some((x) => skuKey(x.sku) === skuKey(sku))) { toast('이미 있는 SKU입니다', 'err'); return; }
-        await ST.store.upsertProduct({ sku: sku, name: name, stock: stock || 0, memo: memo });
-        if (stock && stock !== 0) {
+        await ST.store.upsertProduct({ sku: sku, name: name, stock: canStock ? (stock || 0) : 0, memo: memo });
+        if (canStock && stock && stock !== 0) {
           await ST.store.adjust(sku, stock, '신규 등록 초기 재고');
         }
       } else {
         await ST.store.upsertProduct({ sku: p.sku, name: name, memo: memo });
-        if (!isNaN(stock) && stock !== p.stock) {
+        if (canStock && !isNaN(stock) && stock !== p.stock) {
           await ST.store.adjust(p.sku, stock, '상품 정보에서 재고 수정');
         }
       }
@@ -1355,10 +1443,12 @@ function openProductModal(product) {
 
 function openLabelFor(product) {
   if (!product) return;
+  if (!requirePerm('can_print_label')) return;
   labelPrinter.open([product]);
 }
 
 function openAdjustModal(product) {
+  if (!requirePerm('can_adjust_stock')) return;
   const body = document.createElement('div');
   body.innerHTML =
     '<p class="muted">실사한 수량을 입력하면 차이만큼 조정 로그가 남습니다.</p>' +
@@ -1405,6 +1495,7 @@ function exportStock() {
 
 async function restoreStock(file) {
   if (!file) return;
+  if (!requirePerm('can_manage_products')) return;
   try {
     const buf = await file.arrayBuffer();
     const wb = XLSX.read(buf, { type: 'array' });
@@ -1578,10 +1669,58 @@ function renderSettingsMeta() {
       '<div><span>상품</span><b>' + ST.products.length + '개</b></div>' +
       '<div><span>별칭</span><b>' + ST.aliases.length + '개</b></div>';
   }
+  renderMyAccount();
   const modeInfo = $('#modeInfo');
   if (modeInfo) modeInfo.textContent = storeMode() === 'cloud' ? 'Supabase 실시간' : storeMode() === 'local' ? '로컬 저장' : '오류';
   const storeInfo = $('#storeInfo');
   if (storeInfo) storeInfo.textContent = storeMode() === 'cloud' ? (cfg.url || '').replace('https://', '') : '이 브라우저 (localStorage)';
+}
+
+function renderMyAccount() {
+  const el = $('#myAccount');
+  if (!el) return;
+  const pwBtn = $('#btnMyPassword');
+  if (!ST.user) {
+    el.innerHTML = '<div><span>모드</span><b>이 브라우저 전용 (로그인 없음)</b></div>';
+    if (pwBtn) pwBtn.hidden = true;
+    return;
+  }
+  if (pwBtn) pwBtn.hidden = false;
+  const list = PERMISSION_KEYS.filter((k) => ST.perms && ST.perms[k]).map((k) => PERMISSION_LABELS[k]);
+  el.innerHTML =
+    '<div><span>이름</span><b>' + esc((ST.perms && ST.perms.display_name) || '-') + '</b></div>' +
+    '<div><span>이메일</span><b class="mono">' + esc(ST.user.email || '') + '</b></div>' +
+    '<div><span>권한</span><b>' + esc(list.length ? list.join(', ') : '없음') + '</b></div>';
+  const role = $('#myRoleInfo');
+  if (role) role.textContent = ST.perms && ST.perms.is_admin ? '관리자' : '';
+}
+
+function openMyPasswordModal() {
+  if (!ST.user || !ST.client) { toast('로컬 모드에서는 바꿀 비밀번호가 없습니다', 'err'); return; }
+  const body = document.createElement('div');
+  body.innerHTML =
+    '<p class="muted">' + esc(ST.user.email) + ' 계정의 비밀번호를 바꿉니다. 바꾼 뒤에는 새 비밀번호로 로그인하세요.</p>' +
+    '<div class="form-grid" style="margin-top:10px">' +
+      '<label class="field"><span>새 비밀번호 (6자 이상)</span><input class="input mono" data-pass type="text" autocomplete="new-password" /></label>' +
+    '</div>' +
+    '<div class="form-actions"><button class="btn ghost small" data-gen type="button">임시 비밀번호 만들기</button></div>';
+  const m = openModal({
+    title: '비밀번호 변경',
+    sub: ST.user.email,
+    body: body,
+    footer: '<span class="spacer"></span><button class="btn" data-cancel>취소</button><button class="btn primary" data-save>저장</button>'
+  });
+  $('[data-cancel]', m.el).addEventListener('click', m.close);
+  $('[data-gen]', body).addEventListener('click', () => { $('[data-pass]', body).value = randomPassword(); });
+  $('[data-save]', m.el).addEventListener('click', async () => {
+    const pass = $('[data-pass]', body).value || '';
+    if (pass.length < 6) { toast('비밀번호는 6자 이상으로 정하세요', 'err'); return; }
+    const res = await ST.client.rpc('wms_change_my_password', { p_password: pass });
+    if (res.error) { toast('바꾸지 못했습니다. ' + res.error.message, 'err', 5200); return; }
+    if (!res.data || !res.data.ok) { toast('바꾸지 못했습니다. ' + ((res.data && res.data.error) || ''), 'err', 5200); return; }
+    m.close();
+    toast('비밀번호를 바꿨습니다', 'ok', 3200);
+  });
 }
 
 async function testConnection(url, key) {
@@ -1598,6 +1737,8 @@ async function testConnection(url, key) {
 
 async function resetData(scope) {
   const all = scope === 'all';
+  if (!requirePerm('can_adjust_stock')) return;
+  if (all && !requirePerm('can_manage_products')) return;
   const ok = await confirmModal({
     title: all ? '전체 초기화' : '송장과 로그 정리',
     message: all
@@ -1710,6 +1851,11 @@ function startClock() {
 function bindGlobal() {
   $$('.tab, .tabbtn').forEach((btn) => btn.addEventListener('click', () => setView(btn.dataset.view)));
   $('#btnSettings').addEventListener('click', () => setView('settings'));
+  $('#btnLogout').addEventListener('click', async () => {
+    if (ST.client) { try { await ST.client.auth.signOut(); } catch (e) {} }
+    location.reload();
+  });
+  $('#authForm').addEventListener('submit', handleLogin);
   $('#brandHome').addEventListener('click', () => setView('outbound'));
   $('#brandHome').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') setView('outbound'); });
 
@@ -1787,10 +1933,12 @@ function bindGlobal() {
   $('#stockSort').addEventListener('change', (e) => { ST.stockSort = e.target.value; renderStock(); });
   $('#btnProductNew').addEventListener('click', () => openProductModal(null));
   $('#btnLabelAll').addEventListener('click', () => {
+    if (!requirePerm('can_print_label')) return;
     if (!ST.products.length) { toast('출력할 상품이 없습니다', 'err'); return; }
     labelPrinter.open(ST.products.slice());
   });
   $('#btnLabelSelected').addEventListener('click', () => {
+    if (!requirePerm('can_print_label')) return;
     const list = ST.products.filter((p) => ST.picked.has(p.sku));
     if (!list.length) { toast('상품을 선택하세요', 'err'); return; }
     labelPrinter.open(list);
@@ -1915,6 +2063,27 @@ function bindGlobal() {
   $('#btnResetData').addEventListener('click', () => resetData('data'));
   $('#btnResetAll').addEventListener('click', () => resetData('all'));
 
+  $('#btnAccountsRefresh').addEventListener('click', () => loadAccounts());
+  $('#btnUserNew').addEventListener('click', openNewUserModal);
+  $('#btnMyPassword').addEventListener('click', openMyPasswordModal);
+  $('#btnMyLogout').addEventListener('click', async () => {
+    if (ST.client) { try { await ST.client.auth.signOut(); } catch (e) {} }
+    location.reload();
+  });
+  $('#accountsTable').addEventListener('change', (e) => {
+    const cb = e.target.closest('[data-perm-key]');
+    if (!cb) return;
+    saveUserPerm(cb.dataset.uid, cb.dataset.permKey, cb.checked);
+  });
+  $('#accountsTable').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-pw]');
+    if (!btn) return;
+    const row = btn.closest('[data-uid]');
+    if (!row) return;
+    const user = ST.accounts.find((u) => u.user_id === row.dataset.uid);
+    if (user) openPasswordModal(user);
+  });
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       const backs = $$('.modal-backdrop');
@@ -1956,14 +2125,210 @@ function bindGlobal() {
   setInterval(focusScan, 900);
 }
 
-/* ---------------- 시작 ---------------- */
+/* ---------------- 계정/권한 (관리자) ---------------- */
 
-async function init() {
-  bindGlobal();
-  startClock();
-  setView('outbound');
-  await initStore();
-  renderCurrentView();
+async function loadAccounts() {
+  if (!ST.client || !can('is_admin')) return;
+  try {
+    const res = await ST.client.rpc('wms_admin_list_users');
+    if (res.error) throw res.error;
+    const data = res.data;
+    if (!data || data.ok === false) {
+      ST.accounts = [];
+      const meta = $('#accountsMeta');
+      if (meta) meta.textContent = data && data.error === 'forbidden' ? '관리자 권한이 없습니다' : '목록을 불러오지 못했습니다';
+      renderAccounts();
+      return;
+    }
+    ST.accounts = data.users || [];
+    renderAccounts();
+  } catch (e) {
+    ST.accounts = [];
+    toast('직원 목록을 불러오지 못했습니다. ' + (e && e.message ? e.message : ''), 'err', 4200);
+    renderAccounts();
+  }
+}
+
+function permSwitch(user, key) {
+  const on = !!user[key];
+  const uid = esc(user.user_id);
+  return '<label class="switch perm-switch"><input type="checkbox" data-uid="' + uid + '" data-perm-key="' + esc(key) + '"' +
+    (on ? ' checked' : '') + ' aria-label="' + esc(PERMISSION_LABELS[key] || key) + '" /><span></span></label>';
+}
+
+function renderAccounts() {
+  const table = $('#accountsTable');
+  if (!table) return;
+  const meta = $('#accountsMeta');
+  if (meta) meta.textContent = ST.accounts.length ? ST.accounts.length + '개 계정 / 권한을 바꾸면 바로 저장됩니다' : '등록된 계정이 없습니다';
+  if (!ST.accounts.length) {
+    table.innerHTML = '<tbody><tr><td><div class="empty-line">계정이 없습니다. 직원 추가로 만들어 주세요.</div></td></tr></tbody>';
+    return;
+  }
+  const head = '<thead><tr><th>직원</th><th>마지막 로그인</th>' +
+    PERMISSION_KEYS.map((k) => '<th class="num">' + PERMISSION_LABELS[k] + '</th>').join('') +
+    '<th class="num">활성</th><th class="actions">관리</th></tr></thead>';
+  const rows = ST.accounts.map((u) => {
+    const self = ST.user && u.user_id === ST.user.id;
+    return '<tr data-uid="' + esc(u.user_id) + '"' + (u.is_active ? '' : ' class="inactive"') + '>' +
+      '<td><div class="name">' + esc(u.display_name || '(이름 없음)') + (self ? ' <span class="badge neutral">나</span>' : '') +
+        (u.is_admin ? ' <span class="badge blue">관리자</span>' : '') + '</div>' +
+        '<div class="sub mono">' + esc(u.email) + '</div></td>' +
+      '<td class="mono dim">' + (u.last_sign_in_at ? esc(fmtDateTime(u.last_sign_in_at)) : '-') + '</td>' +
+      PERMISSION_KEYS.map((k) => '<td class="num">' + permSwitch(u, k) + '</td>').join('') +
+      '<td class="num">' + permSwitch(u, 'is_active') + '</td>' +
+      '<td class="actions"><button class="btn small ghost" data-pw>비밀번호</button></td>' +
+    '</tr>';
+  }).join('');
+  table.innerHTML = head + '<tbody>' + rows + '</tbody>';
+}
+
+async function saveUserPerm(uid, key, value) {
+  if (!requirePerm('is_admin')) return;
+  const row = ST.accounts.find((u) => u.user_id === uid);
+  const patch = {};
+  patch[key] = value;
+  const res = await ST.client.from('user_permissions').update(patch).eq('user_id', uid);
+  if (res.error) {
+    toast('저장하지 못했습니다. ' + (res.error.message || ''), 'err', 5200);
+    await loadAccounts();
+    return;
+  }
+  if (row) row[key] = value;
+  if (ST.user && uid === ST.user.id) {
+    ST.perms[key] = value;
+    if (key === 'is_admin') { applyPermissions(); if (!value && ST.view === 'accounts') setView(firstAllowedView()); }
+  }
+  const label = PERMISSION_LABELS[key] || (key === 'is_active' ? '활성' : key);
+  toast(label + (value ? ' 켬' : ' 끔'), 'ok', 1500);
+  renderAccounts();
+}
+
+function randomPassword() {
+  const chars = 'abcdefghijkmnpqrstuvwxyz23456789';
+  let out = '';
+  const buf = new Uint32Array(10);
+  (window.crypto || window.msCrypto).getRandomValues(buf);
+  for (let i = 0; i < buf.length; i++) out += chars[buf[i] % chars.length];
+  return out + 'A1';
+}
+
+function openNewUserModal() {
+  if (!requirePerm('is_admin')) return;
+  const defaults = { can_outbound: true, can_inbound: true, can_print_label: true, can_adjust_stock: false, can_manage_products: false, is_admin: false };
+  const body = document.createElement('div');
+  body.innerHTML =
+    '<div class="form-grid">' +
+      '<label class="field span2"><span>이메일 (로그인 아이디)</span><input class="input mono" data-email type="email" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="name@analo.co.kr" /></label>' +
+      '<label class="field"><span>이름</span><input class="input" data-name placeholder="예: 김실장" /></label>' +
+      '<label class="field"><span>초기 비밀번호 (6자 이상)</span><input class="input mono" data-pass type="text" autocomplete="new-password" /></label>' +
+    '</div>' +
+    '<div class="form-actions" style="margin-top:8px"><button class="btn ghost small" data-gen type="button">임시 비밀번호 만들기</button>' +
+      '<span class="dim small">직원에게 직접 전달하세요. 직원이 바꿀 수는 없고, 관리자가 다시 정해 줄 수 있습니다.</span></div>' +
+    '<div class="hr"></div>' +
+    '<div class="perm-grid">' +
+      PERMISSION_KEYS.map((k) => '<label class="lv-check"><input type="checkbox" data-perm-key="' + k + '"' +
+        (defaults[k] ? ' checked' : '') + ' /> ' + PERMISSION_LABELS[k] + '</label>').join('') +
+    '</div>' +
+    '<div class="muted small" style="margin-top:8px">재고 수정과 상품 관리는 기본으로 꺼 둡니다. 계정/권한 화면에서 나중에 바꿀 수 있습니다.</div>';
+  const m = openModal({
+    title: '직원 추가',
+    sub: '계정을 만들면 바로 로그인할 수 있습니다',
+    body: body,
+    footer: '<span class="spacer"></span><button class="btn" data-cancel>취소</button><button class="btn primary" data-create>등록</button>'
+  });
+  $('[data-cancel]', m.el).addEventListener('click', m.close);
+  $('[data-gen]', body).addEventListener('click', () => { $('[data-pass]', body).value = randomPassword(); });
+  $('[data-create]', m.el).addEventListener('click', async () => {
+    const email = ($('[data-email]', body).value || '').trim().toLowerCase();
+    const name = ($('[data-name]', body).value || '').trim();
+    const pass = $('[data-pass]', body).value || '';
+    if (!email || email.indexOf('@') < 1) { toast('이메일을 확인하세요', 'err'); return; }
+    if (pass.length < 6) { toast('비밀번호는 6자 이상으로 정하세요', 'err'); return; }
+    const args = { p_email: email, p_password: pass, p_display_name: name, p_is_active: true };
+    PERMISSION_KEYS.forEach((k) => { args['p_' + k] = !!$('[data-perm-key="' + k + '"]', body).checked; });
+    const btn = $('[data-create]', m.el);
+    btn.disabled = true; btn.textContent = '등록 중';
+    const res = await ST.client.rpc('wms_admin_create_user', args);
+    btn.disabled = false; btn.textContent = '등록';
+    if (res.error) { toast('계정을 만들지 못했습니다. ' + res.error.message, 'err', 5200); return; }
+    const data = res.data || {};
+    if (!data.ok) {
+      const map = { email_exists: '이미 등록된 이메일입니다', bad_email: '이메일 형식이 아닙니다', weak_password: '비밀번호는 6자 이상이어야 합니다', forbidden: '관리자 권한이 없습니다' };
+      toast(map[data.error] || (data.message || '계정을 만들지 못했습니다'), 'err', 5200);
+      return;
+    }
+    m.close();
+    toast(email + ' 계정을 만들었습니다', 'ok', 3600);
+    await loadAccounts();
+  });
+}
+
+function openPasswordModal(user) {
+  if (!requirePerm('is_admin')) return;
+  const body = document.createElement('div');
+  body.innerHTML =
+    '<p class="muted">' + esc(user.display_name || user.email) + ' 의 새 비밀번호를 정합니다. 이미 로그인해 있던 기기는 그대로 동작합니다.</p>' +
+    '<div class="form-grid" style="margin-top:10px">' +
+      '<label class="field"><span>새 비밀번호 (6자 이상)</span><input class="input mono" data-pass type="text" autocomplete="new-password" /></label>' +
+    '</div>' +
+    '<div class="form-actions"><button class="btn ghost small" data-gen type="button">임시 비밀번호 만들기</button></div>';
+  const m = openModal({
+    title: '비밀번호 변경',
+    sub: user.email,
+    body: body,
+    footer: '<span class="spacer"></span><button class="btn" data-cancel>취소</button><button class="btn primary" data-save>저장</button>'
+  });
+  $('[data-cancel]', m.el).addEventListener('click', m.close);
+  $('[data-gen]', body).addEventListener('click', () => { $('[data-pass]', body).value = randomPassword(); });
+  $('[data-save]', m.el).addEventListener('click', async () => {
+    const pass = $('[data-pass]', body).value || '';
+    if (pass.length < 6) { toast('비밀번호는 6자 이상으로 정하세요', 'err'); return; }
+    const res = await ST.client.rpc('wms_admin_set_password', { p_user_id: user.user_id, p_password: pass });
+    if (res.error) { toast('바꾸지 못했습니다. ' + res.error.message, 'err', 5200); return; }
+    if (!res.data || !res.data.ok) { toast('바꾸지 못했습니다. ' + ((res.data && res.data.error) || ''), 'err', 5200); return; }
+    m.close();
+    toast(user.email + ' 비밀번호를 바꿨습니다', 'ok', 3600);
+  });
+}
+
+/* ---------------- 로그인 ---------------- */
+
+function showGate(message) {
+  document.body.classList.add('auth-locked');
+  const gate = $('#authGate');
+  if (gate) gate.hidden = false;
+  const err = $('#authError');
+  if (err) { err.hidden = !message; err.textContent = message || ''; }
+  setTimeout(() => { const el = $('#authEmail'); if (el && !el.value) { try { el.focus(); } catch (e) {} } }, 80);
+}
+
+function hideGate() {
+  document.body.classList.remove('auth-locked');
+  const gate = $('#authGate');
+  if (gate) gate.hidden = true;
+}
+
+function paintUser() {
+  const chip = $('#userChip');
+  if (!chip) return;
+  chip.hidden = !ST.user;
+  if (!ST.user) return;
+  const name = (ST.perms && ST.perms.display_name) || (ST.user.email || '').split('@')[0];
+  $('#userName').textContent = name;
+  $('#userEmail').textContent = ST.user.email || '';
+}
+
+async function signOutWithMessage(message) {
+  try { await ST.client.auth.signOut(); } catch (e) {}
+  ST.perms = null;
+  ST.user = null;
+  if (ST.store && ST.store.dispose) { try { ST.store.dispose(); } catch (e) {} }
+  ST.store = null;
+  showGate(message);
+}
+
+async function afterEnter() {
   try {
     const t = todayKey();
     ST.logs.from = t; ST.logs.to = t;
@@ -1981,6 +2346,81 @@ async function init() {
     }
   } catch (e) {}
   setTimeout(focusScan, 200);
+}
+
+async function loadSessionAndEnter() {
+  const res = await ST.client.auth.getSession();
+  const session = res && res.data && res.data.session;
+  if (!session || !session.user) { showGate(); return; }
+  const user = session.user;
+  let row = null;
+  try {
+    row = await fetchPermissions(ST.client, user.id);
+  } catch (e) {
+    showGate('권한 정보를 읽지 못했습니다. 잠시 후 새로고침해 주세요.');
+    return;
+  }
+  if (!row) { await signOutWithMessage('등록되지 않은 계정입니다. 관리자에게 계정 등록을 요청하세요.'); return; }
+  if (!row.is_active) { await signOutWithMessage('비활성화된 계정입니다. 관리자에게 문의하세요.'); return; }
+  ST.user = { id: user.id, email: user.email };
+  ST.perms = row;
+  hideGate();
+  paintUser();
+  applyPermissions();
+  if (!viewAllowed(ST.view)) ST.view = firstAllowedView();
+  await initStore();
+  setView(ST.view);
+  await afterEnter();
+}
+
+async function handleLogin(event) {
+  if (event) event.preventDefault();
+  if (!ST.client) return;
+  const email = ($('#authEmail').value || '').trim();
+  const pass = $('#authPass').value || '';
+  const errEl = $('#authError');
+  const btn = $('#authSubmit');
+  if (!email || !pass) {
+    if (errEl) { errEl.hidden = false; errEl.textContent = '이메일과 비밀번호를 입력하세요.'; }
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = '로그인 중'; }
+  if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+  const res = await ST.client.auth.signInWithPassword({ email: email, password: pass });
+  if (btn) { btn.disabled = false; btn.textContent = '로그인'; }
+  if (res.error) {
+    if (errEl) { errEl.hidden = false; errEl.textContent = loginErrorMessage(res.error); }
+    return;
+  }
+  $('#authPass').value = '';
+  await loadSessionAndEnter();
+}
+
+/* ---------------- 시작 ---------------- */
+
+async function init() {
+  bindGlobal();
+  startClock();
+  if (cfg.url && cfg.key && window.supabase) {
+    ST.client = createWmsClient(cfg.url, cfg.key);
+    ST.client.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        ST.perms = null;
+        ST.user = null;
+        showGate();
+      }
+    });
+    await loadSessionAndEnter();
+    return;
+  }
+  // 로컬 모드: 로그인 없이 이 브라우저에만 저장
+  ST.perms = LOCAL_PERMISSIONS;
+  hideGate();
+  paintUser();
+  applyPermissions();
+  await initStore();
+  setView('outbound');
+  await afterEnter();
 }
 
 document.addEventListener('DOMContentLoaded', init);

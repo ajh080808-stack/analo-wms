@@ -310,8 +310,8 @@ export function createLocalStore() {
 
 /* ---------------- cloud (Supabase) ---------------- */
 
-export function createCloudStore(url, anonKey) {
-  const client = supabase.createClient(url, anonKey, { auth: { persistSession: false } });
+export function createCloudStore(url, anonKey, opts) {
+  const client = (opts && opts.client) || supabase.createClient(url, anonKey, { auth: { persistSession: false } });
   const listeners = [];
   const data = { products: [], aliases: [], shipments: [], items: [] };
   let loaded = false;

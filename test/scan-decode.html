@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>스캔 한글 변환 테스트</title>
+<link rel="stylesheet" href="../assets/styles.css" />
+<style>
+  body { padding: 24px; background: #fff; }
+  h1 { font-size: 18px; margin-bottom: 4px; }
+  .lead { color: #66717d; font-size: 13px; margin-bottom: 16px; }
+  table { width: 100%; max-width: 900px; border-collapse: collapse; font-size: 13px; }
+  th, td { border-bottom: 1px solid #e8ebef; padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f6f7f9; font-size: 12px; color: #66717d; }
+  td.in { font-family: "JetBrains Mono", monospace; }
+  .pass { color: #0b7a43; font-weight: 700; }
+  .fail { color: #b42318; font-weight: 700; }
+  .summary { margin: 18px 0; font-size: 15px; font-weight: 700; }
+</style>
+</head>
+<body>
+<h1>스캔 한글(두벌식) 변환 테스트</h1>
+<p class="lead">윈도우가 한글 입력 상태일 때 HID 스캐너 입력이 자모/음절로 들어오는 경우를 검사합니다.</p>
+<div class="summary" id="summary">실행 중</div>
+<table id="out">
+  <thead><tr><th>구분</th><th>입력</th><th>변환</th><th>결과</th></tr></thead>
+  <tbody></tbody>
+</table>
+
+<script type="module">
+import { decodeTwoBeolsik, resolveProductScan, scanCandidates, hasHangul } from '../assets/lib/parse.js';
+
+const products = [
+  { sku: 'IP-6S-32-SV', name: '아이폰 6S 32GB 실버', stock: 0 },
+  { sku: 'IP-8-256-SG', name: '아이폰 8 256GB 스페이스 그레이', stock: 0 },
+  { sku: 'IP-XS-64-SV', name: '아이폰 XS 64GB 실버', stock: 0 },
+  { sku: 'IP-6-32-SV', name: '아이폰 6 32GB 실버', stock: 0 }
+];
+const aliases = [{ alias_name: '아이폰 6S 32GB 실버 (리퍼)', sku: 'IP-6S-32-SV' }];
+
+const rows = [];
+function eq(label, actual, expected) {
+  const ok = actual === expected;
+  rows.push({ label, input: '', transform: String(actual), ok, note: ok ? '' : '기대값 ' + expected });
+  return ok;
+}
+function decode(label, input, expected) {
+  const actual = decodeTwoBeolsik(input);
+  const ok = actual === expected;
+  rows.push({ label, input, transform: actual, ok, note: ok ? '' : '기대값 ' + expected });
+  return ok;
+}
+function match(label, input, expectedSku) {
+  const hit = resolveProductScan(input, products, aliases);
+  const ok = !!hit && hit.product.sku === expectedSku;
+  rows.push({
+    label,
+    input,
+    transform: hit ? hit.product.sku + (hit.decoded ? ' (한글 변환 ' + hit.code + ')' : ' (원문 그대로)') : '매칭 실패',
+    ok,
+    note: ok ? '' : '기대 SKU ' + expectedSku
+  });
+  return ok;
+}
+
+/* 실제 제보 사례 */
+match('현장 제보: IP-6S-32-SV 를 한글 모드에서', 'ㅑㅔ-6ㄴ-32-ㄴㅍ', 'IP-6S-32-SV');
+match('현장 제보: IP-8-256-SG 를 한글 모드에서', 'ㅑㅔ-8-256-ㄴㅎ', 'IP-8-256-SG');
+match('현장 제보: IP-XS-64-SV 를 한글 모드에서', 'ㅑㅔ-ㅌㄴ-64-ㄴㅍ', 'IP-XS-64-SV');
+
+/* 변환 자체 */
+decode('영문은 그대로', 'IP-6S-32-SV', 'IP-6S-32-SV');
+decode('자모 그대로', 'ㅑㅔ-6ㄴ-32-ㄴㅍ', 'ip-6s-32-sv');
+decode('조합된 음절 분해(나)', '나', 'sk');
+decode('겹받침 분해(값)', '값', 'rkqt');
+decode('겹모음 분해(괜)', '괜', 'rhos');
+decode('된소리(쌰)', '쌰', 'Ti');
+eq('한글 포함 여부 판정', hasHangul('ㅑㅔ-6'), true);
+eq('한글 없는 코드 판정', hasHangul('IP-6S'), false);
+
+/* 후보 나열 */
+const cands = scanCandidates('ㅑㅔ-6ㄴ-32-ㄴㅍ');
+eq('후보는 원문 + 변환 2개', cands.length, 2);
+
+/* 영문 스캔은 그대로 매칭 */
+match('영문 그대로 스캔', 'IP-6S-32-SV', 'IP-6S-32-SV');
+match('별칭 매칭(한글 원문)', '아이폰 6S 32GB 실버 (리퍼)', 'IP-6S-32-SV');
+
+/* 결과 출력 */
+const tbody = document.querySelector('#out tbody');
+tbody.innerHTML = rows.map((r) =>
+  '<tr>' +
+    '<td>' + r.label + '</td>' +
+    '<td class="in">' + (r.input || '-').replace(/[<>]/g, '') + '</td>' +
+    '<td class="in">' + String(r.transform).replace(/[<>]/g, '') + '</td>' +
+    '<td class="' + (r.ok ? 'pass' : 'fail') + '">' + (r.ok ? '통과' : '실패') + (r.note ? ' / ' + r.note : '') + '</td>' +
+  '</tr>'
+).join('');
+const failed = rows.filter((r) => !r.ok).length;
+const summary = document.getElementById('summary');
+summary.textContent = failed ? ('실패 ' + failed + '건 / 전체 ' + rows.length + '건') : ('전체 ' + rows.length + '건 통과');
+summary.className = 'summary ' + (failed ? 'fail' : 'pass');
+document.title = (failed ? 'FAIL ' : 'PASS ') + rows.length + '건';
+</script>
+</body>
+</html>
