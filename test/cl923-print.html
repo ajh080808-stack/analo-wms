@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CL923 인쇄 검증</title>
+<link rel="stylesheet" href="../assets/styles.css" />
+<style>
+  /* 검증용: 라벨 화면만 띄운다 */
+  body { background: #eef0f3; }
+  #stage { display: none; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script src="../assets/vendor/jsbarcode.min.js"></script>
+<script src="../assets/vendor/qrcode.min.js"></script>
+<script type="module">
+import { createLabelPrinter } from '../assets/lib/labels.js';
+
+const q = new URLSearchParams(location.search);
+const count = Math.max(1, Math.min(800, Number(q.get('n') || 230)));
+const withText = q.get('text') === '1';
+const format = q.get('format') === 'code128' ? 'code128' : 'qr';
+const offX = Number(q.get('offx') || 0);
+const offY = Number(q.get('offy') || 0);
+const preset = q.get('preset') || 'cl923';
+const margin = Number(q.get('margin') || 10);
+const gap = Number(q.get('gap') || 0);
+
+localStorage.setItem('analo.label.v1', JSON.stringify({
+  format, preset, margin, gap,
+  showName: q.get('name') !== '0', showSku: withText, cutline: q.get('cut') === '1', offX, offY
+}));
+
+const heads = ['IPXR', 'IP12', 'IP13P', 'IP14PM', 'BAT', 'LCD', 'KIT', 'CAM'];
+const products = [];
+for (let i = 0; i < count; i++) {
+  const sku = heads[i % heads.length] + '-' + String(Math.floor(i / heads.length) + 1).padStart(3, '0');
+  products.push({ sku, name: '테스트 상품 ' + (i + 1), stock: 1 });
+}
+
+const printer = createLabelPrinter({ toast: () => {} });
+printer.open(products);
+
+const done = () => { window.__labelReady = true; };
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => setTimeout(done, 250));
+else setTimeout(done, 400);
+window.__labelInfo = () => {
+  const page = document.querySelector('.label-page');
+  const cell = document.querySelector('.label');
+  const qr = document.querySelector('.lbl-qr-box');
+  return {
+    pages: document.querySelectorAll('.label-page').length,
+    labels: document.querySelectorAll('.label').length,
+    pageStyle: page ? page.getAttribute('style') : null,
+    pageRect: page ? page.getBoundingClientRect() : null,
+    cellRect: cell ? cell.getBoundingClientRect() : null,
+    qrRect: qr ? qr.getBoundingClientRect() : null,
+    preset: document.querySelector('#lvPreset') ? document.querySelector('#lvPreset').value : null,
+    hint: document.querySelector('#lvSizeHint') ? document.querySelector('#lvSizeHint').textContent : null,
+    pageCss: document.querySelector('#labelPageCss') ? document.querySelector('#labelPageCss').textContent : null
+  };
+};
+</script>
+</body>
+</html>

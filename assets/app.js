@@ -1,10 +1,10 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261211k';
-import { parseItemName, splitTag, norm, resolveProduct, suggestProduct, skuKey } from './lib/parse.js?v=20261211k';
-import { readFile } from './lib/import.js?v=20261211k';
-import { createLabelPrinter } from './lib/labels.js?v=20261211k';
+import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261215a';
+import { parseItemName, splitTag, norm, resolveProduct, suggestProduct, skuKey } from './lib/parse.js?v=20261215a';
+import { readFile } from './lib/import.js?v=20261215a';
+import { createLabelPrinter } from './lib/labels.js?v=20261215a';
 
 /* ---------------- 유틸 ---------------- */
 

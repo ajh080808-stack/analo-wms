@@ -1,6 +1,7 @@
 /* analo 바코드 라벨
    SKU를 Code128(1D) 또는 QR(2D)로 찍어 A4 라벨지나 열전사 라벨 프린터로 인쇄한다.
-   인쇄는 window.print() 한 번으로 끝나고, @media print 에서 라벨 외 화면은 모두 숨긴다. */
+   인쇄는 window.print() 한 번으로 끝나고, @media print 에서 라벨 외 화면은 모두 숨긴다.
+   아이라벨 CL923(18 × 12mm, 230칸)처럼 칸 위치가 정해진 라벨지는 exact 규격으로 찍는다. */
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PX_PER_MM = 96 / 25.4;
@@ -8,6 +9,14 @@ const MAX_LABELS = 800;
 const SET_KEY = 'analo.label.v1';
 
 const PRESETS = [
+  /* 아이라벨 CL923: A4 한 장에 18 × 12mm 스티커 230칸(10열 23행).
+     여백과 간격이 규격으로 정해져 있어 계산하지 않고 도면 수치를 그대로 쓴다.
+     6 + 18*10 + 2*9 + 6 = 210mm, 10.5 + 12*23 + 0*22 + 10.5 = 297mm */
+  {
+    id: 'cl923', kind: 'sheet', exact: true, label: '아이라벨 CL923 (18x12mm, 230칸)',
+    w: 210, h: 297, cols: 10, rows: 23,
+    cellW: 18, cellH: 12, padX: 6, padY: 10.5, gapX: 2, gapY: 0
+  },
   { id: 'a4-3x8', kind: 'sheet', label: 'A4 3열 × 8행', w: 210, h: 297, cols: 3, rows: 8 },
   { id: 'a4-2x6', kind: 'sheet', label: 'A4 2열 × 6행', w: 210, h: 297, cols: 2, rows: 6 },
   { id: 'a4-4x10', kind: 'sheet', label: 'A4 4열 × 10행', w: 210, h: 297, cols: 4, rows: 10 },
@@ -23,7 +32,9 @@ const DEFAULT_SET = {
   gap: 0,
   showName: true,
   showSku: true,
-  cutline: true
+  cutline: true,
+  offX: 0,
+  offY: 0
 };
 
 const ICON_X = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
@@ -62,6 +73,7 @@ function safeFileName(v) {
 
 /* 라벨 한 장의 실제 크기(mm). A4 는 여백과 간격을 빼고 열/행으로 나눈다. */
 function labelSize(preset, margin, gap) {
+  if (preset.exact) return { w: preset.cellW, h: preset.cellH };
   if (preset.kind === 'roll') {
     // 용지 크기와 라벨을 같게 두면 반올림 때문에 빈 페이지가 끼어든다. 0.4mm 만 줄인다.
     return { w: floor1(preset.w - 0.4), h: floor1(preset.h - 0.4) };
@@ -107,6 +119,18 @@ export function createLabelPrinter(deps) {
         '<div class="lv-label">라벨 규격</div>' +
         '<select class="select lv-select" id="lvPreset">' + opts + '</select>' +
         '<div class="lv-hint" id="lvSizeHint"></div>' +
+      '</div>' +
+      '<div class="lv-group" id="lvExactOpts" hidden>' +
+        '<div class="lv-label">위치 미세 보정</div>' +
+        '<div class="lv-grid2">' +
+          '<label class="field"><span>가로 (mm)</span>' +
+            '<input class="input mono" id="lvOffX" type="number" step="0.5" min="-5" max="5" value="0" />' +
+          '</label>' +
+          '<label class="field"><span>세로 (mm)</span>' +
+            '<input class="input mono" id="lvOffY" type="number" step="0.5" min="-5" max="5" value="0" />' +
+          '</label>' +
+        '</div>' +
+        '<div class="lv-hint">프린터가 종이를 조금 밀어 넣을 때만 쓰세요. 양수면 오른쪽, 아래로 밀립니다. 보정값은 인쇄에 그대로 반영됩니다.</div>' +
       '</div>' +
       '<div class="lv-group" id="lvSheetOpts">' +
         '<div class="lv-grid2">' +
@@ -178,9 +202,27 @@ export function createLabelPrinter(deps) {
 
     $('#lvPreset').addEventListener('change', (e) => {
       state.preset = e.target.value;
+      if (preset().exact) {
+        /* 칸이 작은 규격은 QR만 가운데에 찍는 쪽이 깔끔하다. 글자는 옵션으로 다시 켤 수 있다. */
+        state.format = 'qr';
+        state.showName = false;
+        state.showSku = false;
+        state.cutline = false;
+        cache = new Map();
+      }
       saveSet(state);
+      syncSeg();
       render();
       applyPageCss();
+    });
+
+    ['lvOffX', 'lvOffY'].forEach((id) => {
+      $('#' + id).addEventListener('input', (e) => {
+        const key = id === 'lvOffX' ? 'offX' : 'offY';
+        state[key] = Math.max(-5, Math.min(5, num(e.target.value, 0)));
+        saveSet(state);
+        render();
+      });
     });
 
     $('#lvMargin').addEventListener('change', (e) => {
@@ -309,15 +351,16 @@ export function createLabelPrinter(deps) {
     return out;
   }
 
-  function qrMarkup(sku) {
-    const key = 'q|' + sku;
+  function qrMarkup(sku, compact) {
+    const key = 'q' + (compact ? 'c' : '') + '|' + sku;
     if (cache.has(key)) return cache.get(key);
     let out = '';
     try {
       const qr = qrcode(0, 'M');
       qr.addData(sku);
       qr.make();
-      out = qr.createSvgTag({ cellSize: 4, margin: 16, scalable: true })
+      /* 작은 스티커는 스티커 자체가 흰 여백이라 조용영역을 2모듈로 줄여 QR을 키운다. */
+      out = qr.createSvgTag({ cellSize: 4, margin: compact ? 8 : 16, scalable: true })
         .replace('<svg ', '<svg style="display:block;width:100%;height:100%;stroke:none" ');
     } catch (e) {
       out = '<span class="lbl-nocode">' + esc(sku) + '</span>';
@@ -328,7 +371,37 @@ export function createLabelPrinter(deps) {
 
   /* ---------- 라벨 ---------- */
 
-  function labelHtml(r, size) {
+  /* 칸 위치가 정해진 규격: 코드를 칸 한가운데에 정확히 앉히고, 글자를 켜면 코드를 조금 줄여
+     아래쪽 띠에 넣는다. 코드 중심은 글자를 켜든 끄든 칸 중심 그대로다. */
+  function exactLabelHtml(r, size) {
+    const text = state.showSku ? r.sku : (state.showName ? (r.name || '') : '');
+    const box = 'width:' + size.w + 'mm;height:' + size.h + 'mm';
+    const cls = 'label exact' +
+      (state.format === 'qr' ? ' exact-qr' : ' exact-code') +
+      (state.cutline ? '' : ' no-cut');
+    const tiny = text ? '<div class="lbl-tiny mono">' + esc(text) + '</div>' : '';
+
+    if (state.format === 'qr') {
+      const qrMm = Math.max(5, Math.min(size.h - 2.4, size.w - 2.4, text ? 8.6 : 9.5));
+      return '<div class="' + cls + '" style="' + box + '">' +
+        '<div class="lbl-qr-box" style="width:' + qrMm.toFixed(2) + 'mm;height:' + qrMm.toFixed(2) + 'mm">' +
+          qrMarkup(r.sku, true) +
+        '</div>' + tiny +
+      '</div>';
+    }
+
+    const padMm = 0.7;
+    const availW = size.w - padMm * 2;
+    const bars = Math.max(4, size.h - (text ? 3.4 : 2.2));
+    return '<div class="' + cls + '" style="' + box + '">' +
+      '<div class="lbl-code" style="width:' + availW.toFixed(2) + 'mm;height:' + bars.toFixed(2) + 'mm">' +
+        codeMarkup(r.sku, { w: availW, h: bars }, bars, 0) +
+      '</div>' + tiny +
+    '</div>';
+  }
+
+  function labelHtml(r, size, p) {
+    if (p && p.exact) return exactLabelHtml(r, size);
     const padMm = size.w >= 55 ? 2.6 : size.w >= 45 ? 2 : 1.3;
     const fsSku = size.w >= 55 ? 3.2 : size.w >= 45 ? 2.9 : 2.5;
     const fsName = fsSku * 0.86;
@@ -387,15 +460,22 @@ export function createLabelPrinter(deps) {
     const pages = [];
     for (let i = 0; i < seq.length; i += perPage) pages.push(seq.slice(i, i + perPage));
 
+    const offX = p.exact ? Math.max(-5, Math.min(5, num(state.offX, 0))) : 0;
+    const offY = p.exact ? Math.max(-5, Math.min(5, num(state.offY, 0))) : 0;
     const pageStyle = p.kind === 'roll'
       ? 'width:' + p.w + 'mm;height:' + p.h + 'mm;padding:0;gap:0'
-      : 'width:' + p.w + 'mm;height:' + p.h + 'mm;padding:' + state.margin + 'mm;gap:' + state.gap + 'mm';
+      : p.exact
+        ? 'width:' + p.w + 'mm;height:' + p.h + 'mm;padding:' + (p.padY + offY).toFixed(2) + 'mm ' + (p.padX + offX).toFixed(2) + 'mm' +
+          ';display:grid;grid-template-columns:repeat(' + p.cols + ',' + p.cellW + 'mm);grid-auto-rows:' + p.cellH + 'mm' +
+          ';column-gap:' + p.gapX + 'mm;row-gap:' + p.gapY + 'mm;align-content:start'
+        : 'width:' + p.w + 'mm;height:' + p.h + 'mm;padding:' + state.margin + 'mm;gap:' + state.gap + 'mm';
+    const pageCls = 'label-page' + (p.exact ? ' exact' : '');
 
     paper.innerHTML = pages.length
       ? pages.map((page, i) =>
-          '<div class="label-page" style="' + pageStyle + '">' +
+          '<div class="' + pageCls + '" style="' + pageStyle + '">' +
             '<span class="page-tag">' + (i + 1) + ' / ' + pages.length + '쪽</span>' +
-            page.map((r) => labelHtml(r, size)).join('') +
+            page.map((r) => labelHtml(r, size, p)).join('') +
           '</div>'
         ).join('')
       : '<div class="lv-empty">출력 매수를 1 이상으로 입력하세요</div>';
@@ -408,7 +488,10 @@ export function createLabelPrinter(deps) {
     if (sizeEl) {
       sizeEl.textContent = p.kind === 'roll'
         ? '한 장에 한 매씩 인쇄합니다. 인쇄 대화상자에서 용지 ' + p.w + ' × ' + p.h + 'mm, 여백 없음, 배율 100%로 맞추세요.'
-        : '라벨 ' + size.w.toFixed(1) + ' × ' + size.h.toFixed(1) + 'mm · A4 한 장에 ' + (p.cols * p.rows) + '매';
+        : p.exact
+          ? '스티커 ' + p.cellW + ' × ' + p.cellH + 'mm, A4 한 장에 ' + (p.cols * p.rows) + '칸. 인쇄 대화상자에서 용지 A4, 배율 100%(실제 크기), 여백 없음으로 맞추세요.' +
+            (state.format === 'qr' ? '' : ' 이 폭에서는 Code128 막대가 촘촘해져 스캔이 어려울 수 있으니 QR을 권장합니다.')
+          : '라벨 ' + size.w.toFixed(1) + ' × ' + size.h.toFixed(1) + 'mm · A4 한 장에 ' + (p.cols * p.rows) + '매';
     }
     const totalEl = root.querySelector('#lvTotal');
     if (totalEl) {
@@ -440,9 +523,16 @@ export function createLabelPrinter(deps) {
     root.querySelector('#lvShowName').checked = !!state.showName;
     root.querySelector('#lvShowSku').checked = !!state.showSku;
     root.querySelector('#lvCutline').checked = !!state.cutline;
-    const sheet = preset().kind === 'sheet';
+    const p = preset();
+    const sheet = p.kind === 'sheet';
     const sheetOpts = root.querySelector('#lvSheetOpts');
-    if (sheetOpts) sheetOpts.hidden = !sheet;
+    if (sheetOpts) sheetOpts.hidden = !sheet || !!p.exact;
+    const exactOpts = root.querySelector('#lvExactOpts');
+    if (exactOpts) exactOpts.hidden = !p.exact;
+    const offX = root.querySelector('#lvOffX');
+    const offY = root.querySelector('#lvOffY');
+    if (offX && doc.activeElement !== offX) offX.value = String(num(state.offX, 0));
+    if (offY && doc.activeElement !== offY) offY.value = String(num(state.offY, 0));
   }
 
   function listHtml() {
@@ -475,7 +565,9 @@ export function createLabelPrinter(deps) {
     const p = preset();
     pageCss = p.kind === 'roll'
       ? '@page { size: ' + p.w + 'mm ' + p.h + 'mm; margin: 0; }'
-      : '@page { size: A4 portrait; margin: ' + state.margin + 'mm; }';
+      : p.exact
+        ? '@page { size: ' + p.w + 'mm ' + p.h + 'mm; margin: 0; }'
+        : '@page { size: A4 portrait; margin: ' + state.margin + 'mm; }';
     if (!printStyle) {
       printStyle = doc.getElementById('labelPageCss');
       if (!printStyle) {
