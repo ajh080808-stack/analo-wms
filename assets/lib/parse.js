@@ -147,6 +147,80 @@ export function skuKey(code) {
   return scanKey(code).toUpperCase();
 }
 
+/* ---------------- 두벌식 한글 입력 → 영문 키 변환 ----------------
+   윈도우가 한글 입력 상태이면 HID 스캐너가 보낸 영문 키가 한글 자모로 들어온다.
+   예: IP-6S-32-SV → ㅑㅔ-6ㄴ-32-ㄴㅍ
+   조합된 음절(나, 갛 등)도 자모로 풀어서 원래 키 순서로 되돌린다. */
+
+const TWO_BEOLSIK = {
+  'ㅂ': 'q', 'ㅈ': 'w', 'ㄷ': 'e', 'ㄱ': 'r', 'ㅅ': 't',
+  'ㅛ': 'y', 'ㅕ': 'u', 'ㅑ': 'i', 'ㅐ': 'o', 'ㅔ': 'p',
+  'ㅁ': 'a', 'ㄴ': 's', 'ㅇ': 'd', 'ㄹ': 'f', 'ㅎ': 'g',
+  'ㅗ': 'h', 'ㅓ': 'j', 'ㅏ': 'k', 'ㅣ': 'l',
+  'ㅋ': 'z', 'ㅌ': 'x', 'ㅊ': 'c', 'ㅍ': 'v', 'ㅠ': 'b', 'ㅜ': 'n', 'ㅡ': 'm',
+  'ㅃ': 'Q', 'ㅉ': 'W', 'ㄸ': 'E', 'ㄲ': 'R', 'ㅆ': 'T', 'ㅒ': 'O', 'ㅖ': 'P',
+  'ㅘ': 'hk', 'ㅙ': 'ho', 'ㅚ': 'hl', 'ㅝ': 'nj', 'ㅞ': 'np', 'ㅟ': 'nl', 'ㅢ': 'ml',
+  'ㄳ': 'rt', 'ㄵ': 'sw', 'ㄶ': 'sg', 'ㄺ': 'fr', 'ㄻ': 'fa',
+  'ㄼ': 'fq', 'ㄽ': 'ft', 'ㄾ': 'fx', 'ㄿ': 'fv', 'ㅀ': 'fg', 'ㅄ': 'qt'
+};
+
+const HANGUL_LEAD = ['ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
+const HANGUL_VOWEL = ['ㅏ', 'ㅐ', 'ㅑ', 'ㅒ', 'ㅓ', 'ㅔ', 'ㅕ', 'ㅖ', 'ㅗ', 'ㅘ', 'ㅙ', 'ㅚ', 'ㅛ', 'ㅜ', 'ㅝ', 'ㅞ', 'ㅟ', 'ㅠ', 'ㅡ', 'ㅢ', 'ㅣ'];
+const HANGUL_TAIL = ['', 'ㄱ', 'ㄲ', 'ㄳ', 'ㄴ', 'ㄵ', 'ㄶ', 'ㄷ', 'ㄹ', 'ㄺ', 'ㄻ', 'ㄼ', 'ㄽ', 'ㄾ', 'ㄿ', 'ㅀ', 'ㅁ', 'ㅂ', 'ㅄ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
+
+/* 옛한글 자모(U+1100 대역)도 같은 키로 본다 */
+const OLD_JAMO = {
+  '\u1100': 'ㄱ', '\u1101': 'ㄲ', '\u1102': 'ㄴ', '\u1103': 'ㄷ', '\u1104': 'ㄸ', '\u1105': 'ㄹ',
+  '\u1106': 'ㅁ', '\u1107': 'ㅂ', '\u1108': 'ㅃ', '\u1109': 'ㅅ', '\u110a': 'ㅆ', '\u110b': 'ㅇ',
+  '\u110c': 'ㅈ', '\u110d': 'ㅉ', '\u110e': 'ㅊ', '\u110f': 'ㅋ', '\u1110': 'ㅌ', '\u1111': 'ㅍ', '\u1112': 'ㅎ',
+  '\u1161': 'ㅏ', '\u1162': 'ㅐ', '\u1163': 'ㅑ', '\u1164': 'ㅒ', '\u1165': 'ㅓ', '\u1166': 'ㅔ',
+  '\u1167': 'ㅕ', '\u1168': 'ㅖ', '\u1169': 'ㅗ', '\u116a': 'ㅘ', '\u116b': 'ㅙ', '\u116c': 'ㅚ',
+  '\u116d': 'ㅛ', '\u116e': 'ㅜ', '\u116f': 'ㅝ', '\u1170': 'ㅞ', '\u1171': 'ㅟ', '\u1172': 'ㅠ',
+  '\u1173': 'ㅡ', '\u1174': 'ㅢ', '\u1175': 'ㅣ'
+};
+
+export function hasHangul(text) {
+  return /[\u1100-\u11ff\u3131-\u318e\uac00-\ud7a3]/.test(String(text == null ? '' : text));
+}
+
+function jamoToKeys(jamo) {
+  var mapped = TWO_BEOLSIK[jamo];
+  if (mapped == null && OLD_JAMO[jamo]) mapped = TWO_BEOLSIK[OLD_JAMO[jamo]];
+  return mapped == null ? jamo : mapped;
+}
+
+/* 두벌식 한글 자모/음절을 영문 키 순서로 되돌린다. 한글이 없으면 원문 그대로. */
+export function decodeTwoBeolsik(text) {
+  var s = String(text == null ? '' : text);
+  var out = '';
+  for (var i = 0; i < s.length; i++) {
+    var ch = s[i];
+    var code = s.charCodeAt(i);
+    if (code >= 0xac00 && code <= 0xd7a3) {
+      var idx = code - 0xac00;
+      var lead = HANGUL_LEAD[Math.floor(idx / 588)];
+      var vowel = HANGUL_VOWEL[Math.floor((idx % 588) / 28)];
+      var tail = HANGUL_TAIL[idx % 28];
+      out += jamoToKeys(lead) + jamoToKeys(vowel) + (tail ? jamoToKeys(tail) : '');
+      continue;
+    }
+    out += jamoToKeys(ch);
+  }
+  return out;
+}
+
+/* 스캔 원문과, 한글이면 변환한 영문 후보를 차례로 돌려준다 */
+export function scanCandidates(code) {
+  var raw = String(code == null ? '' : code).trim();
+  if (!raw) return [];
+  var list = [raw];
+  if (hasHangul(raw)) {
+    var decoded = decodeTwoBeolsik(raw).trim();
+    if (decoded && decoded !== raw) list.push(decoded);
+  }
+  return list;
+}
+
 /* 상품 목록에서 스캔 코드에 해당하는 상품 찾기 */
 export function resolveProduct(code, products, aliases) {
   var raw = String(code == null ? '' : code).trim();
@@ -174,5 +248,24 @@ export function resolveProduct(code, products, aliases) {
 
   var byName = products.find(function (p) { return norm(p.name) === nk; });
   if (byName) return { product: byName, via: 'name' };
+  return null;
+}
+
+/* 한글 입력으로 들어온 스캔도 살린다: 원문 → 두벌식 변환 순서로 찾는다 */
+export function resolveProductScan(code, products, aliases) {
+  var list = scanCandidates(code);
+  for (var i = 0; i < list.length; i++) {
+    var hit = resolveProduct(list[i], products, aliases);
+    if (hit) {
+      return {
+        product: hit.product,
+        via: hit.via,
+        ambiguous: hit.ambiguous,
+        code: list[i],
+        decoded: i > 0,
+        original: list[0]
+      };
+    }
+  }
   return null;
 }
