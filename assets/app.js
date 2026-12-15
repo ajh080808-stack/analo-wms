@@ -699,7 +699,7 @@ function renderBoard() {
     listHtml = completed.length ? completed.slice(0, 60).map((s) => prow(s, false)).join('') : '<div class="empty-line">오늘 완료된 송장이 없습니다</div>';
   }
 
-  const headLabel = past ? '지난' : day;
+  const headLabel = past ? '' : day;
   const modeBtn = past
     ? '<button class="btab head" data-mode="today" type="button">오늘 목록</button>'
     : '<button class="btab head" data-mode="past" type="button">지난 ' + split.pastOpen.length + '</button>';
@@ -723,7 +723,7 @@ function renderBoard() {
 
   wrap.innerHTML = '<div class="panel board">' +
     '<div class="board-head"><span class="board-title">' + (past ? '지난 송장' : '진행 현황') + '</span>' +
-      '<span class="board-side"><span class="board-date">' + esc(headLabel) + '</span>' + modeBtn + '</span>' +
+      '<span class="board-side">' + (headLabel ? '<span class="board-date">' + esc(headLabel) + '</span>' : '') + modeBtn + '</span>' +
     '</div>' +
     '<div class="stats">' +
       '<div class="stat"><b>' + total + '</b><span>' + (past ? '지난 전체' : '전체') + '</span></div>' +
