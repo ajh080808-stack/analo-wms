@@ -1,16 +1,16 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261215c';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey } from './lib/parse.js?v=20261215c';
-import { readFile } from './lib/import.js?v=20261215c';
-import { createLabelPrinter } from './lib/labels.js?v=20261215c';
-import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing } from './lib/active.js?v=20261215c';
-import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261215c';
+import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261215d';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey } from './lib/parse.js?v=20261215d';
+import { readFile } from './lib/import.js?v=20261215d';
+import { createLabelPrinter } from './lib/labels.js?v=20261215d';
+import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing } from './lib/active.js?v=20261215d';
+import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261215d';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
-} from './lib/auth.js?v=20261215c';
+} from './lib/auth.js?v=20261215d';
 
 /* ---------------- 유틸 ---------------- */
 
