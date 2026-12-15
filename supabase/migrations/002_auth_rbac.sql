@@ -599,6 +599,7 @@ begin
   insert into auth.users (
     id, instance_id, aud, role, email, encrypted_password,
     email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+    confirmation_token, recovery_token, email_change, email_change_token_new, phone,
     created_at, updated_at
   ) values (
     v_id,
@@ -610,6 +611,7 @@ begin
     now(),
     jsonb_build_object('provider', 'email', 'providers', jsonb_build_array('email')),
     jsonb_build_object('display_name', coalesce(v_name, split_part(v_email, '@', 1))),
+    '', '', '', '', '',
     now(),
     now()
   );
@@ -672,6 +674,11 @@ begin
   update auth.users
      set encrypted_password = crypt(p_password, gen_salt('bf', 10)),
          email_confirmed_at = coalesce(email_confirmed_at, now()),
+         confirmation_token = coalesce(confirmation_token, ''),
+         recovery_token = coalesce(recovery_token, ''),
+         email_change = coalesce(email_change, ''),
+         email_change_token_new = coalesce(email_change_token_new, ''),
+         phone = coalesce(phone, ''),
          updated_at = now()
    where id = p_user_id;
 
