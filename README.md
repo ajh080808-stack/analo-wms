@@ -164,6 +164,7 @@ supabase/schema.sql        Supabase 스키마와 함수
 supabase/migrations/002_auth_rbac.sql   로그인·권한·RLS 마이그레이션
 supabase/migrations/003_stock_excel_apply.sql   엑셀 일괄 재고 수정 함수
 supabase/migrations/004_wms_rpc_balance_sync.sql   단건 RPC 3종의 inventory_balances 동기화
+supabase/migrations/005_return_review_queue.sql     반품 완료 확인 대기 표·RPC(양품/폐기)
 ```
 
 ## 스캔 입력이 한글일 때
