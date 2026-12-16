@@ -346,6 +346,30 @@ begin
 end;
 $$;
 
+-- ---------------------------------------------------------------- 3-1. 대기 중인지 (예약 붙들기 유지)
+-- 반품 확인 대기 중인 주문에 뒤늦게 취소·다른 상태 변경 이벤트가 와도 예약을 풀지 않게 한다.
+-- (풀면 가용 재고가 늘어 채널에 거짓 +1 이 나간다. 정리는 대표님이 큐에서 고를 때 한다)
+
+create or replace function public.wms_sync_has_pending_return(
+  p_store_id text,
+  p_order_id text,
+  p_order_item_id text
+) returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select exists (
+    select 1
+      from public.return_review_queue q
+     where q.store_id = p_store_id
+       and q.order_id = coalesce(p_order_id, '')
+       and q.order_item_id = coalesce(p_order_item_id, '')
+       and q.status = 'pending'
+  );
+$$;
+
 -- ---------------------------------------------------------------- 4. 대표님 선택 → 재고 반영
 -- p_action: 'restock' (양품, 재고 +1) / 'discard' (파손·폐기, 재고 유지)
 
@@ -462,6 +486,16 @@ begin
   select coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'email', '')
     into v_email;
 
+  -- 주문 원장에도 붙들었던 예약을 풀어 둔다(다음 이벤트가 예약을 다시 잡지 않게)
+  if v_res_delta <> 0 then
+    update public.processed_orders
+       set reserved_qty = greatest(0, reserved_qty + v_res_delta),
+           updated_at = now()
+     where store_id = v_row.store_id
+       and order_id = v_row.order_id
+       and order_item_id = v_row.order_item_id;
+  end if;
+
   update public.return_review_queue
      set status = case when v_action = 'restock' then 'restocked' else 'discarded' end,
          resolved_at = now(),
@@ -506,6 +540,7 @@ $$;
 revoke all on function public.wms_sync_force_push_sku(text, text) from public, anon;
 revoke all on function public.wms_sync_apply_return_event(text, text, text, text, integer, text, text, timestamptz, text, text, jsonb) from public, anon;
 revoke all on function public.wms_resolve_return(bigint, text) from public, anon;
+revoke all on function public.wms_sync_has_pending_return(text, text, text) from public, anon;
 grant execute on function public.wms_resolve_return(bigint, text) to authenticated;
 -- wms_sync_apply_return_event 는 analo-sync 서버(postgres 롤)만 부른다 → authenticated 에도 열지 않는다.
 -- wms_sync_force_push_sku 는 위 두 함수 안에서만 쓰인다.
