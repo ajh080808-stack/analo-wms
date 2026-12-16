@@ -508,7 +508,10 @@ export function createCloudStore(url, anonKey, opts) {
     if (!res.error) return (res.data || []).filter((r) => String(r.status || 'pending') === 'pending');
     const code = res.error.code || '';
     const msg = res.error.message || '';
-    if (code === 'PGRST205' || code === '42P01' || /does not exist|Could not find the table/i.test(msg)) {
+    // 표가 없는 DB(마이그레이션 전)이거나 이 계정에 조회 권한이 없으면 빈 목록으로 둔다.
+    // (권한이 없는 계정은 어차피 반품을 처리할 수 없고, 목록 하나 때문에 화면 전체가 죽으면 안 된다)
+    if (code === 'PGRST205' || code === '42P01' || code === '42501'
+      || /does not exist|Could not find the table|permission denied/i.test(msg)) {
       return [];
     }
     throw new Error(msg || '반품 대기 목록을 읽지 못했습니다');

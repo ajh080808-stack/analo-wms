@@ -113,6 +113,17 @@ check(threw === null, '표가 없어도 새로고침이 죽지 않는다', threw
 check(oldSnap && Array.isArray(oldSnap.returns) && oldSnap.returns.length === 0, '표가 없으면 빈 목록', oldSnap && oldSnap.returns);
 check(oldSnap && oldSnap.products.length === 1, '표가 없어도 다른 데이터는 그대로 온다');
 
+/* 6-1. 조회 권한이 없어도(42501) 화면은 살아 있다 */
+const deniedClient = makeClient(base, {
+  tableError: {
+    return_review_queue: { code: '42501', message: 'permission denied for table return_review_queue' }
+  }
+});
+const deniedStore = createCloudStore('https://demo.supabase.co', 'anon', { client: deniedClient });
+const deniedSnap = await deniedStore.load();
+check(deniedSnap.returns.length === 0, '권한 없으면 반품 목록은 빈 값', deniedSnap.returns);
+check(deniedSnap.products.length === 1, '권한 없어도 다른 데이터는 온다');
+
 /* 7. 로컬 모드 */
 const memory = new Map();
 globalThis.localStorage = {
