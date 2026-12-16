@@ -3,7 +3,7 @@
    인쇄는 window.print() 한 번으로 끝나고, @media print 에서 라벨 외 화면은 모두 숨긴다.
    아이라벨 CL923(18 × 12mm, 230칸)처럼 칸 위치가 정해진 라벨지는 exact 규격으로 찍는다. */
 
-import { formatProductName } from './stockname.js?v=20261216i';
+import { formatProductName } from './stockname.js?v=20261216j';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PX_PER_MM = 96 / 25.4;

@@ -1,20 +1,20 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261216i';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261216i';
-import { readFile } from './lib/import.js?v=20261216i';
-import { createLabelPrinter } from './lib/labels.js?v=20261216i';
-import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing } from './lib/active.js?v=20261216i';
-import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261216i';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261216j';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261216j';
+import { readFile } from './lib/import.js?v=20261216j';
+import { createLabelPrinter } from './lib/labels.js?v=20261216j';
+import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing } from './lib/active.js?v=20261216j';
+import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261216j';
 import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
-} from './lib/stockexcel.js?v=20261216i';
-import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261216i';
+} from './lib/stockexcel.js?v=20261216j';
+import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261216j';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
-} from './lib/auth.js?v=20261216i';
+} from './lib/auth.js?v=20261216j';
 
 /* ---------------- 유틸 ---------------- */
 

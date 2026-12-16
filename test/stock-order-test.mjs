@@ -1,7 +1,8 @@
 /* 재고 정렬 순서와 상품명 표시 형식 검증 (DB 없이 순수 함수만)
    - 표시 형식: 기종 → 색상 → 용량  ('아이폰 6S 64GB 스페이스 그레이' → '아이폰 6S 스페이스 그레이 64GB')
    - 정렬: 기종(5S → 6 → 6S → SE → 7 → 8 → XS → 기타)
-           → 색상(스페이스 그레이 → 실버 → 로즈 골드 → 골드 → 기타)
+           → 색상(기본: 스페이스 그레이 → 실버 → 로즈 골드 → 골드 → 기타)
+                  (아이폰 7만: 제트블랙 → 매트블랙 → 실버 → 로즈 골드 → 골드 → 레드 → 기타)
            → 용량(숫자 오름차순)
    - 재고 엑셀 내보내기도 화면과 같은 순서·같은 이름을 쓴다 */
 import fs from 'node:fs';
@@ -56,6 +57,8 @@ const P = [
   { sku: 'IP-XS-64-SV', name: '아이폰 XS 64GB 실버', stock: 1 },
   { sku: 'IP-8-256-GD', name: '아이폰 8 256GB 골드', stock: 3 },
   { sku: 'IP-7-32-MB', name: '아이폰 7 32GB 매트블랙', stock: 9 },
+  { sku: 'IP-7-32-JB', name: '아이폰 7 32GB 제트블랙', stock: 0 },
+  { sku: 'IP-7-32-GD', name: '아이폰 7 32GB 골드', stock: 2 },
   { sku: 'IP-7-256-RD', name: '아이폰 7 256GB 레드', stock: 2 },
   { sku: 'IP-7-128-RG', name: '아이폰 7 128GB 로즈 골드', stock: 1 },
   { sku: 'IP-7-128-SV', name: '아이폰 7 128GB 실버', stock: 0 },
@@ -66,6 +69,7 @@ const P = [
   { sku: 'IP-6S-128-SG', name: '아이폰 6S 128GB 스페이스 그레이', stock: 2 },
   { sku: 'IP-6S-64-SG', name: '아이폰 6S 64GB 스페이스 그레이', stock: 2 },
   { sku: 'IP-6S-16-GD', name: '아이폰 6S 16GB 골드', stock: 0 },
+  { sku: 'IP-6S-64-RD', name: '아이폰 6S 64GB 레드', stock: 0 },
   { sku: 'IP-6-64-SG', name: '아이폰 6 64GB 스페이스 그레이', stock: 5 },
   { sku: 'IP-6-32-SV', name: '아이폰 6 32GB 실버', stock: 3 },
   { sku: 'IP-5S-64-GD', name: '아이폰 5S 64GB 골드', stock: 0 },
@@ -76,9 +80,9 @@ const P = [
 const expected = [
   'IP-5S-16-SG', 'IP-5S-32-SV', 'IP-5S-64-GD',
   'IP-6-64-SG', 'IP-6-32-SV',
-  'IP-6S-64-SG', 'IP-6S-128-SG', 'IP-6S-16-GD',
+  'IP-6S-64-SG', 'IP-6S-128-SG', 'IP-6S-16-GD', 'IP-6S-64-RD',
   'IP-SE-16-SG', 'IP-SE-16-SV', 'IP-SE-16-RG',
-  'IP-7-128-SG', 'IP-7-128-SV', 'IP-7-128-RG', 'IP-7-256-RD', 'IP-7-32-MB',
+  'IP-7-32-JB', 'IP-7-32-MB', 'IP-7-128-SV', 'IP-7-128-RG', 'IP-7-32-GD', 'IP-7-256-RD', 'IP-7-128-SG',
   'IP-8-256-GD',
   'IP-XS-512-SG', 'IP-XS-64-SV',
   'AN-001'
@@ -92,8 +96,20 @@ const iSg64 = got.indexOf('IP-6S-64-SG');
 const iSg128 = got.indexOf('IP-6S-128-SG');
 const iGd = got.indexOf('IP-6S-16-GD');
 assert(iSg64 < iSg128 && iSg128 < iGd, '64 → 128 → (색상) 골드는 맨 뒤');
-assert(got.indexOf('IP-7-128-RG') < got.indexOf('IP-7-256-RD') && got.indexOf('IP-7-256-RD') < got.indexOf('IP-7-32-MB'),
-  '로즈 골드 → 기타 색상(레드·매트블랙)');
+/* 아이폰 7만 색상 순서가 다르다: 제트블랙 → 매트블랙 → 실버 → 로즈 골드 → 골드 → 레드 → 기타(스페이스 그레이) */
+const seven = got.filter((sku) => sku.indexOf('IP-7-') === 0);
+assert(seven.join(',') === 'IP-7-32-JB,IP-7-32-MB,IP-7-128-SV,IP-7-128-RG,IP-7-32-GD,IP-7-256-RD,IP-7-128-SG',
+  '아이폰 7 색상 순서: 제트블랙 → 매트블랙 → 실버 → 로즈 골드 → 골드 → 레드 → 기타', seven);
+assert(got.indexOf('IP-7-128-RG') < got.indexOf('IP-7-32-GD') && got.indexOf('IP-7-32-GD') < got.indexOf('IP-7-256-RD'),
+  '아이폰 7: 로즈 골드 → 골드 → 레드');
+assert(got.indexOf('IP-7-32-MB') < got.indexOf('IP-7-128-SV') && got.indexOf('IP-7-256-RD') < got.indexOf('IP-7-128-SG'),
+  '아이폰 7: 매트블랙이 실버보다 앞, 스페이스 그레이는 맨 뒤');
+/* 같은 색 안에서는 용량 오름차순 */
+const sevenSv = got.filter((sku) => sku.indexOf('IP-7-') === 0 && sku.endsWith('-SV'));
+assert(sevenSv.join(',') === 'IP-7-128-SV', '아이폰 7 실버 용량순', sevenSv);
+/* 다른 기종은 기존 순서 그대로 (레드는 기타 색상 → 골드 뒤) */
+assert(got.indexOf('IP-6S-16-GD') < got.indexOf('IP-6S-64-RD'), '아이폰 6S는 기존 순서(골드 → 기타 색상 레드)');
+assert(got.indexOf('IP-XS-512-SG') < got.indexOf('IP-XS-64-SV'), '아이폰 XS는 기존 순서(스페이스 그레이 → 실버)');
 assert(compareStockOrder(P[0], P[1]) < 0 && compareStockOrder(P[1], P[0]) > 0, '비교 함수는 대칭 (같은 기종이면 스페이스 그레이가 실버보다 앞)');
 
 /* 4. 재고 엑셀 내보내기: 같은 정렬 + 같은 이름 형식 */
@@ -118,8 +134,9 @@ assert(back.unchanged.length === P.length, '새 이름 왕복: 변동 0건', bac
 const wb = buildStockWorkbook(globalThis.XLSX, P);
 const ws = wb.Sheets[wb.SheetNames[0]];
 const made = globalThis.XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
-assert(made[0].join(',') === 'SKU,기종,용량,색상,상품명,현재고' && made[1][0] === 'IP-5S-16-SG' && made[20][0] === 'AN-001',
+assert(made[0].join(',') === 'SKU,기종,용량,색상,상품명,현재고' && made[1][0] === 'IP-5S-16-SG' && made[made.length - 1][0] === 'AN-001',
   '만든 워크북도 같은 순서');
+assert(made.length - 1 === P.length, '만든 워크북 행 수 동일', made.length - 1);
 
 console.log('\n' + (failed ? failed + ' FAIL' : 'ALL PASS'));
 process.exit(failed ? 1 : 0);

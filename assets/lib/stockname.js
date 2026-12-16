@@ -1,7 +1,8 @@
 /* 재고 상품 이름과 정렬 규칙
    - 재고 이름 표시 형식: '아이폰 {기종} {색상} {용량}'  (예: 아이폰 6S 스페이스 그레이 64GB)
    - 정렬: 기종(5S → 6 → 6S → SE → 7 → 8 → XS → 기타)
-           → 색상(스페이스 그레이 → 실버 → 로즈 골드 → 골드 → 기타)
+           → 색상(기본: 스페이스 그레이 → 실버 → 로즈 골드 → 골드 → 기타)
+                  (아이폰 7만: 제트블랙 → 매트블랙 → 실버 → 로즈 골드 → 골드 → 레드 → 기타)
            → 용량(숫자 오름차순: 16 → 32 → 64 → 128 → 256 → 512)
    이름의 단어 순서만 바꾸므로 SKU·재고 수량·바코드·매칭 키에는 영향이 없다.
    (parseItemName, detectModel/detectStorage/detectColor 는 단어 순서와 상관없이 읽는다.) */
@@ -130,8 +131,19 @@ export function formatProductName(input) {
 export const MODEL_ORDER = ['5S', '6', '6S', 'SE', '7', '8', 'XS'];
 export const COLOR_ORDER = ['SG', 'SV', 'RG', 'GD'];
 
+/* 기종별 색상 순서 예외. 여기 없는 기종은 COLOR_ORDER 를 쓴다.
+   아이폰 7 은 제트블랙·매트블랙이 먼저 오고 스페이스 그레이가 뒤(기타)로 빠진다. */
+export const COLOR_ORDER_BY_MODEL = {
+  '7': ['JB', 'MB', 'SV', 'RG', 'GD', 'RD']
+};
+
 function modelOf(part) {
   return String((part && part.model) || '').toUpperCase().replace(/\s+/g, '');
+}
+
+/* 이 기종에 적용할 색상 순서 목록 (기종별 예외 → 기본) */
+export function colorOrderFor(model) {
+  return COLOR_ORDER_BY_MODEL[modelOf({ model: model })] || COLOR_ORDER;
 }
 
 /* 정렬에 쓰는 조각들. SKU가 있으면 SKU를 먼저 믿고, 없으면 상품명에서 읽는다. */
@@ -174,10 +186,11 @@ export function compareStockOrder(a, b) {
     if (c) return c;
   }
 
-  const crA = rankOf(COLOR_ORDER, pa.colorCode);
-  const crB = rankOf(COLOR_ORDER, pb.colorCode);
+  const colorOrder = colorOrderFor(pa.model);
+  const crA = rankOf(colorOrder, pa.colorCode);
+  const crB = rankOf(colorOrder, pb.colorCode);
   if (crA !== crB) return crA - crB;
-  if (crA === COLOR_ORDER.length) {
+  if (crA === colorOrder.length) {
     const c = cmpText(pa.colorLabel || pa.colorCode, pb.colorLabel || pb.colorCode);
     if (c) return c;
   }
