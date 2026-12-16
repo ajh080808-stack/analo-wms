@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261215d" />
+<link rel="stylesheet" href="assets/styles.css?v=20261216d" />
 </head>
 <body class="auth-locked">
 
@@ -53,7 +53,6 @@
   </div>
   <div class="appbar-right">
     <span class="conn-chip" id="connChip" title="데이터 연결 상태">확인 중</span>
-    <span class="clock mono" id="clock">--:--</span>
     <div class="user-chip" id="userChip" hidden>
       <div class="uc-text">
         <b id="userName">-</b>
@@ -63,9 +62,6 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H15"/><path d="M10 8l-4 4 4 4M6 12h9"/></svg>
       </button>
     </div>
-    <button class="icon-btn on-dark" id="btnSettings" title="설정" aria-label="설정">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06A2 2 0 1 1 7.03 4.1l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z"/></svg>
-    </button>
   </div>
 </header>
 
@@ -73,7 +69,7 @@
   <button class="tab active" data-view="outbound" data-perm="can_outbound" type="button">출고 검수</button>
   <button class="tab" data-view="inbound" data-perm="can_inbound" type="button">입고</button>
   <button class="tab" data-view="stock" type="button">재고</button>
-  <button class="tab" data-view="logs" type="button">내역</button>
+  <button class="tab" data-view="logs" type="button">입출고 내역</button>
   <button class="tab" data-view="accounts" data-perm="is_admin" type="button" hidden>계정/권한</button>
   <button class="tab" data-view="settings" type="button">설정</button>
 </nav>
@@ -81,30 +77,58 @@
 <main class="main">
 
   <section class="view" id="view-outbound" aria-label="출고 검수">
-    <div class="toolbar">
-      <div class="toolbar-left">
-        <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" hidden />
-        <button class="btn primary" id="btnUpload" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>
-          명세 업로드
+    <div class="kpi-row">
+      <div class="kpi-set" id="outKpi">
+        <button class="kpi" type="button" data-filter="ready" aria-label="검수 대기 목록">
+          <b id="kpiReady">0</b><span>검수 대기</span>
         </button>
-        <label class="field-inline">
-          <span class="dim">배치</span>
-          <select id="batchSelect" class="select" aria-label="배치 선택"></select>
-        </label>
+        <button class="kpi wait" type="button" data-filter="wait" aria-label="송장 대기 목록">
+          <b id="kpiWait">0</b><span>송장 대기</span>
+        </button>
+        <button class="kpi done" type="button" data-filter="done" aria-label="검수 완료 목록">
+          <b id="kpiDone">0</b><span>검수 완료</span>
+        </button>
+        <button class="kpi past" type="button" data-filter="past" aria-label="이전 미출고 목록">
+          <b id="kpiPast">0</b><span>이전 미출고</span>
+        </button>
       </div>
-      <div class="toolbar-right">
-        <span class="dim small" id="lastImport"></span>
-        <button class="btn ghost icon-only" id="btnRefresh" type="button" title="새로고침" aria-label="새로고침">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 6.34"/><path d="M20 4v7h-7"/></svg>
-        </button>
+      <div class="kpi-side">
+        <span class="dim small mono" id="outDayLabel"></span>
+        <div class="menu-wrap">
+          <button class="btn ghost small" id="btnOutMore" type="button" aria-haspopup="menu" aria-expanded="false">더보기 ⋯</button>
+          <div class="menu" id="menuOutMore" role="menu" hidden>
+            <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" hidden />
+            <button class="menu-item" id="btnUpload" type="button" role="menuitem">송장 파일 수동 등록<span>택배사 출력완료 엑셀 · 에이블리/비상용</span></button>
+            <button class="menu-item" id="btnCloseDay" type="button" role="menuitem">오늘 목록 마감<span>송장번호 있는 대기 건을 목록에서 내리기</span></button>
+            <button class="menu-item" id="btnReopenDay" type="button" role="menuitem" hidden>마감 취소<span>오늘 내린 송장을 다시 목록으로</span></button>
+          </div>
+        </div>
       </div>
     </div>
 
-    <div class="out-grid">
-      <div class="out-main">
-        <div id="ticketWrap"></div>
-        <div class="scanbar">
+    <div class="out-split">
+      <section class="out-list" aria-label="주문·송장 목록">
+        <div class="ol-head">
+          <label class="search ol-search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+            <input id="listSearch" class="input" type="search" placeholder="수하인, 운송장 끝 4자리, 품목명" aria-label="목록 검색" />
+          </label>
+          <select id="listSort" class="select" aria-label="목록 정렬">
+            <option value="old">등록 순</option>
+            <option value="new">최근 등록</option>
+            <option value="name">수하인 순</option>
+          </select>
+          <button class="btn ghost icon-only" id="btnRefresh" type="button" title="새로고침" aria-label="새로고침">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 6.34"/><path d="M20 4v7h-7"/></svg>
+          </button>
+        </div>
+        <div class="ol-chips" id="listChips" role="tablist"></div>
+        <div class="ol-rows" id="outRows" role="list"></div>
+        <div class="ol-foot" id="outFoot"></div>
+      </section>
+
+      <section class="out-work" aria-label="검수 작업대">
+        <div class="work-scan" id="workScan">
           <span class="scan-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24"><path d="M4 7V5.5A1.5 1.5 0 0 1 5.5 4H7M17 4h1.5A1.5 1.5 0 0 1 20 5.5V7M20 17v1.5a1.5 1.5 0 0 1-1.5 1.5H17M7 20H5.5A1.5 1.5 0 0 1 4 18.5V17"/><path d="M7.5 7.5v9M10.5 7.5v9M13.5 7.5v9M16.5 7.5v9"/></svg>
           </span>
@@ -112,10 +136,12 @@
           <button class="btn icon-only camera" id="btnCamera" type="button" title="카메라로 스캔" aria-label="카메라로 스캔">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5h2.2L7.5 6h9L18 8.5h2A1.5 1.5 0 0 1 21.5 10v8A1.5 1.5 0 0 1 20 19.5H4A1.5 1.5 0 0 1 2.5 18v-8A1.5 1.5 0 0 1 4 8.5Z"/><circle cx="12" cy="13.8" r="3.4"/></svg>
           </button>
+          <button class="btn small ghost sound-btn" id="btnSound" type="button" title="스캔 소리" aria-label="스캔 소리">소리 켬</button>
         </div>
-        <div class="scan-hint" id="scanHint">스캐너는 Enter로 전송됩니다. 윈도우가 한글 입력 상태여도 영문으로 읽어 냅니다. 화면 아무 곳을 눌러도 입력창으로 돌아옵니다.</div>
-      </div>
-      <aside class="out-side" id="boardWrap" aria-label="진행 현황"></aside>
+        <div class="scan-hint" id="scanHint"></div>
+        <div id="scanMiss"></div>
+        <div id="ticketWrap"></div>
+      </section>
     </div>
   </section>
 
@@ -171,7 +197,7 @@
 
   <section class="view" id="view-stock" hidden aria-label="재고">
     <div class="stat-strip" id="stockStats"></div>
-    <div class="toolbar wrap">
+    <div class="toolbar wrap stock-toolbar">
       <div class="toolbar-left">
         <div class="search">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
@@ -183,16 +209,32 @@
           <option value="name">상품명 순</option>
         </select>
       </div>
-      <div class="toolbar-right">
-        <button class="btn" id="btnLabelSelected" data-perm="can_print_label" type="button" disabled>선택 상품 바코드 출력</button>
-        <button class="btn" id="btnLabelAll" data-perm="can_print_label" type="button">전체 상품 바코드 출력</button>
-        <button class="btn" id="btnProductNew" data-perm="can_manage_products" type="button">상품 추가</button>
-        <button class="btn" id="btnStockDownloadExcel" type="button">재고 엑셀 받기</button>
-        <button class="btn" id="btnStockUpload" data-perm="can_adjust_stock" type="button">재고 엑셀 올리기</button>
-        <input type="file" id="stockUploadInput" accept=".xlsx,.xls,.csv" hidden />
-        <button class="btn" id="btnStockExport" type="button">엑셀 백업</button>
-        <input type="file" id="restoreInput" accept=".xlsx,.xls" hidden />
-        <button class="btn" id="btnStockRestore" data-perm="can_manage_products" type="button">복원</button>
+      <div class="toolbar-right stock-actions">
+        <button class="btn primary" id="btnProductNew" data-perm="can_manage_products" type="button">+ 상품 추가</button>
+        <div class="menu-wrap">
+          <button class="btn" id="btnLabelMenu" data-perm="can_print_label" type="button" aria-haspopup="menu" aria-expanded="false">라벨 출력 ▾</button>
+          <div class="menu" id="menuLabel" role="menu" hidden>
+            <button class="menu-item" id="btnLabelSelected" type="button" role="menuitem" disabled>선택 상품 출력<span>목록에서 체크한 상품만</span></button>
+            <button class="menu-item" id="btnLabelAll" type="button" role="menuitem">전체 상품 출력<span>지금 보이는 검색 결과 전체</span></button>
+          </div>
+        </div>
+        <div class="menu-wrap">
+          <button class="btn" id="btnExcelMenu" type="button" aria-haspopup="menu" aria-expanded="false">엑셀 작업 ▾</button>
+          <div class="menu" id="menuExcel" role="menu" hidden>
+            <button class="menu-item" id="btnStockDownloadExcel" type="button" role="menuitem">재고표 내보내기<span>현재 재고를 .xlsx로 저장</span></button>
+            <button class="menu-item" id="btnStockUpload" data-perm="can_adjust_stock" type="button" role="menuitem">재고 일괄 반영<span>수정한 재고표 업로드 · 반영 전 미리보기</span></button>
+            <button class="menu-item" id="btnStockExport" type="button" role="menuitem">전체 데이터 백업<span>상품·별칭·재고를 한 파일로</span></button>
+            <input type="file" id="stockUploadInput" accept=".xlsx,.xls,.csv" hidden />
+          </div>
+        </div>
+        <div class="menu-wrap">
+          <button class="btn ghost" id="btnStockMore" type="button" aria-haspopup="menu" aria-expanded="false">더보기 ▾</button>
+          <div class="menu" id="menuStockMore" role="menu" hidden>
+            <button class="menu-item" id="btnStockRestore" data-perm="can_manage_products" type="button" role="menuitem">백업 복원<span>백업 파일로 상품·별칭 되돌리기</span></button>
+            <button class="menu-item" id="btnStockUnlinked" type="button" role="menuitem">이번에 고칠 곳 보기<span>재고 0 또는 쇼핑몰 연결 없는 SKU</span></button>
+            <input type="file" id="restoreInput" accept=".xlsx,.xls" hidden />
+          </div>
+        </div>
       </div>
     </div>
     <div class="panel table-wrap">
@@ -251,44 +293,12 @@
   <section class="view" id="view-settings" hidden aria-label="설정">
     <div class="set-grid">
       <div class="panel panel-pad">
-        <div class="panel-head"><h2 class="panel-title">데이터 연결</h2><span class="conn-chip" id="connChip2">확인 중</span></div>
-        <p class="muted">Supabase 프로젝트를 연결하면 여러 기기에서 실시간으로 같은 재고와 송장을 봅니다. 비워 두면 이 브라우저에만 저장되는 로컬 모드로 동작합니다.</p>
-        <div class="form-grid">
-          <label class="field span2"><span>Project URL</span><input id="cfgUrl" class="input mono" type="text" placeholder="https://xxxxxxxx.supabase.co" autocomplete="off" /></label>
-          <label class="field span2"><span>Anon public key</span><input id="cfgKey" class="input mono" type="password" placeholder="eyJhbGciOi..." autocomplete="off" /></label>
-          <label class="field span2"><span>배치 이름 접두어 (선택)</span><input id="cfgBatch" class="input" type="text" placeholder="예: analo" /></label>
-        </div>
-        <div class="form-actions">
-          <button class="btn primary" id="btnCfgSave" type="button">저장하고 연결</button>
-          <button class="btn" id="btnCfgTest" type="button">연결 테스트</button>
-          <button class="btn ghost" id="btnCfgClear" type="button">연결 해제</button>
-        </div>
-        <div class="sql-box">
-          <div class="sql-head">
-            <span class="mono small">supabase/schema.sql</span>
-            <button class="btn ghost small" id="btnCopySql" type="button">SQL 복사</button>
-          </div>
-          <p class="muted small">새 Supabase 프로젝트의 SQL Editor에서 이 스크립트를 한 번 실행하면 테이블, 실시간 구독, 접근 정책, 집계 함수가 모두 만들어집니다.</p>
-        </div>
-      </div>
-
-      <div class="panel panel-pad">
-        <div class="panel-head"><h2 class="panel-title">스캔과 소리</h2></div>
+        <div class="panel-head"><h2 class="panel-title">스캔과 소리</h2><span class="dim small">이 기기에만 적용됩니다</span></div>
         <div class="setting-row"><div><div class="setting-label">효과음</div><div class="dim small">통과음, 경고음</div></div><label class="switch"><input type="checkbox" id="setSound" /><span></span></label></div>
         <div class="setting-row"><div><div class="setting-label">볼륨</div><div class="dim small">0 에서 1</div></div><input type="range" id="setVolume" min="0" max="1" step="0.05" /></div>
         <div class="setting-row"><div><div class="setting-label">스캔 입력 자동 포커스</div><div class="dim small">화면을 눌러도 스캔 입력창으로 돌아갑니다. 모바일에서는 끄는 편이 편합니다.</div></div><label class="switch"><input type="checkbox" id="setAutoFocus" /><span></span></label></div>
         <div class="setting-row"><div><div class="setting-label">진동</div><div class="dim small">모바일에서 통과/오류를 진동으로 알립니다</div></div><label class="switch"><input type="checkbox" id="setVibe" /><span></span></label></div>
-        <div class="setting-row"><div><div class="setting-label">출고 완료 후 다음 송장 자동 열기</div><div class="dim small">대기 중인 다음 송장을 바로 불러옵니다</div></div><label class="switch"><input type="checkbox" id="setAutoNext" /><span></span></label></div>
-      </div>
-
-      <div class="panel panel-pad">
-        <div class="panel-head"><h2 class="panel-title">데이터 관리</h2></div>
-        <p class="muted">테스트로 넣은 송장과 로그를 지우거나, 재고를 0으로 맞춥니다. 상품 마스터는 유지됩니다.</p>
-        <div class="form-actions">
-          <button class="btn" id="btnResetData" data-perm="can_adjust_stock" type="button">송장과 로그 정리</button>
-          <button class="btn danger" id="btnResetAll" data-perm="can_adjust_stock" data-perm2="can_manage_products" type="button">전체 초기화</button>
-        </div>
-        <div class="kv" id="dataInfo"></div>
+        <div class="setting-row"><div><div class="setting-label">검수 완료 후 다음 송장 자동 열기</div><div class="dim small">대기 중인 다음 송장을 바로 불러옵니다</div></div><label class="switch"><input type="checkbox" id="setAutoNext" /><span></span></label></div>
       </div>
 
       <div class="panel panel-pad">
@@ -300,15 +310,39 @@
         </div>
       </div>
 
+      <div class="panel panel-pad" data-perm="is_admin" hidden>
+        <div class="panel-head"><h2 class="panel-title">운영 관리</h2><span class="dim small">관리자만 보입니다</span></div>
+        <div class="setting-row">
+          <div><div class="setting-label">데이터 연결</div><div class="dim small">서버 주소와 키는 코드에 고정되어 있습니다. 화면에서 바꿀 수 없습니다.</div></div>
+          <span class="conn-chip" id="connChip2">확인 중</span>
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-label">직원과 권한</div><div class="dim small">계정 추가, 권한 토글, 비밀번호 지정</div></div>
+          <button class="btn small" id="btnGoAccounts" type="button">계정/권한 열기</button>
+        </div>
+        <div class="kv" id="dataInfo"></div>
+        <div class="form-actions">
+          <button class="btn" id="btnResetData" type="button">송장과 로그 정리</button>
+        </div>
+        <details class="danger-zone" id="dangerZone">
+          <summary>고급 위험 작업</summary>
+          <p class="muted small">아래 작업은 되돌릴 수 없습니다. 먼저 <b>엑셀 작업 → 전체 데이터 백업</b>으로 파일을 받아 두세요.</p>
+          <label class="field" style="margin-top:10px"><span>확인 문구 (’초기화’를 그대로 입력)</span><input class="input" id="resetAllPhrase" type="text" placeholder="초기화" autocomplete="off" /></label>
+          <div class="form-actions">
+            <button class="btn danger" id="btnResetAll" type="button">전체 초기화</button>
+          </div>
+        </details>
+      </div>
+
       <div class="panel panel-pad">
         <div class="panel-head"><h2 class="panel-title">정보</h2></div>
         <div class="kv">
-          <div><span>앱</span><b>analo 입출고 검수 1.1.0</b></div>
+          <div><span>앱</span><b>analo 입출고 검수 1.2.0</b></div>
           <div><span>회사</span><b>analo (ANALO)</b></div>
           <div><span>모드</span><b id="modeInfo">-</b></div>
           <div><span>저장 위치</span><b id="storeInfo">-</b></div>
         </div>
-        <p class="muted small">명세는 로젠택배 출력완료 엑셀 형식을 기준으로 읽습니다. 1행 제목과 마지막 합계 행은 자동으로 건너뜁니다.</p>
+        <p class="muted small">출고 검수 → 더보기의 ’송장 파일 수동 등록’은 택배사 출력완료 엑셀(에이블리/비상용)일 때만 씁니다.</p>
       </div>
     </div>
   </section>
@@ -332,26 +366,30 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
     <span>내역</span>
   </button>
-  <button class="tabbtn" data-view="accounts" data-perm="is_admin" type="button" hidden>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9.5" cy="8" r="3.4"/><path d="M3.5 19.5c0-3.2 2.7-5.2 6-5.2s6 2 6 5.2"/><path d="M17.5 8.5v5M15 11h5"/></svg>
-    <span>계정</span>
-  </button>
-  <button class="tabbtn" data-view="settings" type="button">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6"/></svg>
-    <span>설정</span>
+  <button class="tabbtn" id="btnMobileMenu" type="button" aria-haspopup="menu" aria-expanded="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    <span>메뉴</span>
   </button>
 </nav>
+
+<div class="sheet-back" id="mobileMenu" hidden>
+  <div class="sheet" role="menu" aria-label="더보기 메뉴">
+    <button class="sheet-item" id="sheetAccounts" data-perm="is_admin" type="button" hidden>계정/권한<span>직원 추가, 권한, 비밀번호</span></button>
+    <button class="sheet-item" id="sheetSettings" type="button">설정<span>효과음, 내 계정, 운영 관리</span></button>
+    <button class="sheet-item" id="sheetLogout" type="button">로그아웃</button>
+  </div>
+</div>
 
 <div id="flash" class="flash" aria-live="assertive"></div>
 <div id="modalRoot"></div>
 <div id="toastWrap" class="toast-wrap" aria-live="polite"></div>
 
-<script src="assets/config.js?v=20261215d"></script>
+<script src="assets/config.js?v=20261216d"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/vendor/supabase.js"></script>
 <script src="assets/vendor/html5-qrcode.min.js"></script>
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/qrcode.min.js"></script>
-<script type="module" src="assets/app.js?v=20261216b"></script>
+<script type="module" src="assets/app.js?v=20261216d"></script>
 </body>
 </html>
