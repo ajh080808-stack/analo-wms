@@ -66,6 +66,7 @@ analo(ANALO)의 바코드 입출고 및 오배송 방지 검수 시스템. 로�
 - 수량이 음수이거나 숫자가 아니거나, 같은 SKU 가 다른 수량으로 두 번 나오면 그 파일은 반영하지 않습니다. 없는 SKU 행은 경고만 하고 건너뜁니다.
 - 반영은 DB 함수 `wms_excel_apply_stock` 한 트랜잭션에서 끝납니다. `products.stock` 과 `inventory_balances.physical_qty` 를 함께 맞추고 `inventory_logs`(ADJUST)·`sync_logs`(ADJUST_EXCEL)에 이력을 남깁니다. 재고 수정 권한(`can_adjust_stock`)이 없으면 화면 버튼도, DB 함수도 막습니다.
 - 적용하려면 `supabase/migrations/003_stock_excel_apply.sql` 이 DB에 있어야 합니다(이미 적용됨). 없으면 예전 RPC(`wms_sync_adjust_physical` → `wms_adjust`)로 한 건씩 반영하고, 그 경우 중간에 실패하면 몇 건이 반영됐는지 알려 줍니다.
+- 기존 단건 RPC(`wms_adjust`, `wms_receive`, `wms_complete_shipment`)도 `supabase/migrations/004_wms_rpc_balance_sync.sql`(적용됨)로 같은 규칙이 들어가 있습니다. `products.stock` 을 바꿀 때 `inventory_balances.physical_qty` 도 한 트랜잭션에서 맞추고 `wms_sync_enqueue_targets` 로 채널 재고 푸시를 예약합니다(실사 검증 `is_audited=true` 전에는 나가지 않음). 새 프로젝트에서는 `schema.sql` → `002` → `003` → `004` 순서로 실행하세요.
 
 ## 명세 형식
 
@@ -145,6 +146,7 @@ assets/vendor/             xlsx, supabase-js, html5-qrcode, jsbarcode, qrcode-ge
 supabase/schema.sql        Supabase 스키마와 함수
 supabase/migrations/002_auth_rbac.sql   로그인·권한·RLS 마이그레이션
 supabase/migrations/003_stock_excel_apply.sql   엑셀 일괄 재고 수정 함수
+supabase/migrations/004_wms_rpc_balance_sync.sql   단건 RPC 3종의 inventory_balances 동기화
 ```
 
 ## 스캔 입력이 한글일 때
