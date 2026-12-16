@@ -14,6 +14,55 @@ export function localDateKey(value) {
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
 }
 
+/* ---------------- 송장 정체 키 ----------------
+   운영 DB shipments 는 PK 가 shipment_id 이고 tracking_no 는 나중에 채워지는 nullable 값이다.
+   '송장 대기'(tracking_no null) 주문이 여러 건이면 tracking_no 로는 서로 구분할 수 없어
+   품목이 한데 합쳐진다. 그래서 화면·저장소 모두 shipment_id 를 먼저 키로 쓰고,
+   shipment_id 가 없는 로컬 모드·옛 행만 tracking_no 로 구분한다. */
+
+export function shipmentKey(ship) {
+  if (!ship) return '';
+  if (ship.shipment_id != null && ship.shipment_id !== '') return 'id:' + String(ship.shipment_id);
+  const t = ship.tracking_no == null ? '' : String(ship.tracking_no);
+  return t ? 'tr:' + t : '';
+}
+
+/* 품목 한 행이 이 송장 것인지. 양쪽에 shipment_id 가 있으면 그것으로 비교하고,
+   없으면 tracking_no(빈 값 제외)로 비교한다. */
+export function itemBelongsToShipment(item, ship) {
+  if (!item || !ship) return false;
+  if (ship.shipment_id != null && ship.shipment_id !== '' && item.shipment_id != null && item.shipment_id !== '') {
+    return String(item.shipment_id) === String(ship.shipment_id);
+  }
+  const t = ship.tracking_no == null ? '' : String(ship.tracking_no);
+  if (!t) return false;
+  return String(item.tracking_no == null ? '' : item.tracking_no) === t;
+}
+
+/* 목록에서 대상 송장 찾기. 송장 객체, shipmentKey() 문자열('id:44' / 'tr:123...'),
+   또는 옛 호출처럼 tracking_no 문자열을 모두 받는다. */
+export function resolveShipment(list, target) {
+  if (!target) return null;
+  const ships = list || [];
+  if (typeof target === 'string') {
+    if (target.indexOf('id:') === 0) {
+      const id = target.slice(3);
+      return ships.find((s) => s.shipment_id != null && String(s.shipment_id) === id) || null;
+    }
+    if (target.indexOf('tr:') === 0) {
+      const tr = target.slice(3);
+      return tr ? ships.find((s) => s.tracking_no != null && String(s.tracking_no) === tr) || null : null;
+    }
+    return ships.find((s) => s.tracking_no != null && String(s.tracking_no) === target) || null;
+  }
+  if (target.shipment_id != null && target.shipment_id !== '') {
+    return ships.find((s) => s.shipment_id != null && String(s.shipment_id) === String(target.shipment_id)) || null;
+  }
+  const t = target.tracking_no == null ? '' : String(target.tracking_no);
+  if (!t) return null;
+  return ships.find((s) => s.tracking_no != null && String(s.tracking_no) === t) || null;
+}
+
 function emptyDb() {
   return { v: 1, products: [], aliases: [], shipments: [], items: [], logs: [], seq: { item: 0, log: 0, alias: 0 } };
 }
@@ -45,11 +94,12 @@ export function createLocalStore() {
   }
   function emit() { listeners.forEach((fn) => { try { fn(); } catch (e) {} }); }
 
-  function buildShipmentView(tracking, sources) {
-    const s = (sources || db).shipments.find((x) => x.tracking_no === tracking);
+  function buildShipmentView(target, sources) {
+    const src = sources || db;
+    const s = resolveShipment(src.shipments, target);
     if (!s) return null;
-    const items = (sources || db).items
-      .filter((x) => x.tracking_no === tracking)
+    const items = src.items
+      .filter((x) => itemBelongsToShipment(x, s))
       .sort((a, b) => a.id - b.id);
     return { shipment: s, items: items };
   }
@@ -149,43 +199,48 @@ export function createLocalStore() {
       return result;
     },
 
-    async getShipment(tracking) { return buildShipmentView(tracking); },
+    async getShipment(target) { return buildShipmentView(target); },
 
-    async scanItem(tracking, itemId) {
-      const ship = db.shipments.find((s) => s.tracking_no === tracking);
+    async scanItem(target, itemId) {
+      const ship = resolveShipment(db.shipments, target);
       if (!ship) return { ok: false, error: 'unknown_tracking' };
       if (ship.status !== 'pending') return { ok: false, error: 'already_completed' };
-      const item = db.items.find((i) => String(i.id) === String(itemId) && i.tracking_no === tracking);
+      const item = db.items.find((i) => String(i.id) === String(itemId) && itemBelongsToShipment(i, ship));
       if (!item) return { ok: false, error: 'item_not_found' };
       if (item.scanned_qty >= item.required_qty) return { ok: false, error: 'over_qty', item: item };
       item.scanned_qty += 1;
       save(); emit();
-      const remaining = db.items.filter((i) => i.tracking_no === tracking && i.scanned_qty < i.required_qty).length;
+      const remaining = db.items.filter((i) => itemBelongsToShipment(i, ship) && i.scanned_qty < i.required_qty).length;
       return { ok: true, item: item, remaining: remaining, completed: remaining === 0 };
     },
 
-    async assignItemSku(tracking, itemId, sku) {
-      const item = db.items.find((i) => String(i.id) === String(itemId) && i.tracking_no === tracking);
+    async assignItemSku(target, itemId, sku) {
+      const ship = resolveShipment(db.shipments, target);
+      if (!ship) return { ok: false, error: 'unknown_tracking' };
+      const item = db.items.find((i) => String(i.id) === String(itemId) && itemBelongsToShipment(i, ship));
       if (!item) return { ok: false, error: 'item_not_found' };
       item.sku = sku;
       save(); emit();
       return { ok: true };
     },
 
-    async setItemQty(tracking, itemId, qty) {
-      const item = db.items.find((i) => String(i.id) === String(itemId) && i.tracking_no === tracking);
+    async setItemQty(target, itemId, qty) {
+      const ship = resolveShipment(db.shipments, target);
+      if (!ship) return { ok: false, error: 'unknown_tracking' };
+      const item = db.items.find((i) => String(i.id) === String(itemId) && itemBelongsToShipment(i, ship));
       if (!item) return { ok: false, error: 'item_not_found' };
       item.scanned_qty = Math.max(0, Math.min(999, parseInt(qty, 10) || 0));
       save(); emit();
-      const remaining = db.items.filter((i) => i.tracking_no === tracking && i.scanned_qty < i.required_qty).length;
+      const remaining = db.items.filter((i) => itemBelongsToShipment(i, ship) && i.scanned_qty < i.required_qty).length;
       return { ok: true, item: item, remaining: remaining, completed: remaining === 0 };
     },
 
-    async completeShipment(tracking) {
-      const ship = db.shipments.find((s) => s.tracking_no === tracking);
+    async completeShipment(target) {
+      const ship = resolveShipment(db.shipments, target);
       if (!ship) return { ok: false, error: 'unknown_tracking' };
       if (ship.status === 'completed') return { ok: false, error: 'already_completed' };
-      const items = db.items.filter((i) => i.tracking_no === tracking);
+      const items = db.items.filter((i) => itemBelongsToShipment(i, ship));
+      const tracking = ship.tracking_no == null ? '' : ship.tracking_no;
       const bySku = new Map();
       items.forEach((i) => {
         if (!i.sku) return;
@@ -498,14 +553,23 @@ export function createCloudStore(url, anonKey, opts) {
       return res || { imported: 0, updated: 0, skipped: 0, skippedList: [] };
     },
 
-    async getShipment(tracking) {
-      const ship = data.shipments.find((s) => s.tracking_no === tracking);
+    async getShipment(target) {
+      const ship = resolveShipment(data.shipments, target);
       if (!ship) return null;
-      return { shipment: ship, items: data.items.filter((i) => i.tracking_no === tracking).sort((a, b) => a.id - b.id) };
+      return {
+        shipment: ship,
+        items: data.items.filter((i) => itemBelongsToShipment(i, ship)).sort((a, b) => a.id - b.id)
+      };
     },
 
-    async scanItem(tracking, itemId) {
-      const res = await must(client.rpc('wms_scan_item', { p_tracking: tracking, p_item_id: Number(itemId) }), 'wms_scan_item');
+    /* 스캔·수량 수정·출고 확정 RPC 는 지금도 실제 송장번호(p_tracking)로 행을 찾는다.
+       송장번호가 아직 없는(미등록) 주문은 RPC 가 찾지 못하므로, 호출하지 않고 안내용 오류를 돌려준다.
+       송장번호가 붙으면 같은 shipment_id 행에 tracking_no 가 채워지고 그때부터 그대로 동작한다. */
+    async scanItem(target, itemId) {
+      const ship = resolveShipment(data.shipments, target);
+      if (!ship) return { ok: false, error: 'unknown_tracking' };
+      if (ship.tracking_no == null || ship.tracking_no === '') return { ok: false, error: 'tracking_missing' };
+      const res = await must(client.rpc('wms_scan_item', { p_tracking: ship.tracking_no, p_item_id: Number(itemId) }), 'wms_scan_item');
       if (!res) return { ok: false, error: 'no_result' };
       if (res.ok) {
         const idx = data.items.findIndex((i) => String(i.id) === String(itemId));
@@ -516,20 +580,31 @@ export function createCloudStore(url, anonKey, opts) {
       return res;
     },
 
-    async assignItemSku(tracking, itemId, sku) {
-      await must(client.from('shipment_items').update({ sku: sku }).eq('id', Number(itemId)).eq('tracking_no', tracking), 'items.assignSku');
+    async assignItemSku(target, itemId, sku) {
+      const ship = resolveShipment(data.shipments, target);
+      if (!ship) return { ok: false, error: 'unknown_tracking' };
+      let q = client.from('shipment_items').update({ sku: sku }).eq('id', Number(itemId));
+      if (ship.shipment_id != null && ship.shipment_id !== '') q = q.eq('shipment_id', ship.shipment_id);
+      else q = q.eq('tracking_no', ship.tracking_no);
+      await must(q, 'items.assignSku');
       await store.refresh(); emit();
       return { ok: true };
     },
 
-    async setItemQty(tracking, itemId, qty) {
-      const res = await must(client.rpc('wms_set_item_qty', { p_tracking: tracking, p_item_id: Number(itemId), p_qty: Number(qty) }), 'wms_set_item_qty');
+    async setItemQty(target, itemId, qty) {
+      const ship = resolveShipment(data.shipments, target);
+      if (!ship) return { ok: false, error: 'unknown_tracking' };
+      if (ship.tracking_no == null || ship.tracking_no === '') return { ok: false, error: 'tracking_missing' };
+      const res = await must(client.rpc('wms_set_item_qty', { p_tracking: ship.tracking_no, p_item_id: Number(itemId), p_qty: Number(qty) }), 'wms_set_item_qty');
       await store.refresh(); emit();
       return res;
     },
 
-    async completeShipment(tracking) {
-      const res = await must(client.rpc('wms_complete_shipment', { p_tracking: tracking }), 'wms_complete_shipment');
+    async completeShipment(target) {
+      const ship = resolveShipment(data.shipments, target);
+      if (!ship) return { ok: false, error: 'unknown_tracking' };
+      if (ship.tracking_no == null || ship.tracking_no === '') return { ok: false, error: 'tracking_missing' };
+      const res = await must(client.rpc('wms_complete_shipment', { p_tracking: ship.tracking_no }), 'wms_complete_shipment');
       await store.refresh(); emit();
       return res;
     },

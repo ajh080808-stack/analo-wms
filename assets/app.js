@@ -1,19 +1,19 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261216d';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261216d';
-import { readFile } from './lib/import.js?v=20261216d';
-import { createLabelPrinter } from './lib/labels.js?v=20261216d';
-import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing } from './lib/active.js?v=20261216d';
-import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261216d';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261216e';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261216e';
+import { readFile } from './lib/import.js?v=20261216e';
+import { createLabelPrinter } from './lib/labels.js?v=20261216e';
+import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing } from './lib/active.js?v=20261216e';
+import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261216e';
 import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
-} from './lib/stockexcel.js?v=20261216d';
+} from './lib/stockexcel.js?v=20261216e';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
-} from './lib/auth.js?v=20261216d';
+} from './lib/auth.js?v=20261216e';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -30,7 +30,8 @@ function pad(n) { return String(n).padStart(2, '0'); }
 /* 송장번호가 아직 없는(미등록) 행의 표시값.
    서버가 내려 주는 display_key 가 있으면 그것, 없으면 '미등록-{shipment_id}', 마지막으로 송장번호.
    실제 송장번호가 붙으면 display_key 도 그 송장번호다.
-   조회·스캔·완료 처리는 지금처럼 tracking_no 를 그대로 쓴다(로직 변경 없음). */
+   화면 안에서 송장을 구분하는 키는 shipment_id 우선(shipmentKey)이고,
+   스캔·완료 RPC 에는 지금처럼 실제 송장번호(tracking_no)를 넘긴다. */
 function shipLabel(ship) {
   if (!ship) return '';
   return ship.display_key || ship.tracking_no
@@ -165,6 +166,7 @@ function rpcErrorText(res) {
   if (res.error === 'exception') return res.message || '처리하지 못했습니다';
   const map = {
     unknown_tracking: '운송장을 찾을 수 없습니다',
+    tracking_missing: '송장번호가 아직 없습니다',
     already_completed: '이미 처리된 송장입니다',
     item_not_found: '품목을 찾을 수 없습니다',
     over_qty: '수량을 초과했습니다',
@@ -380,7 +382,7 @@ async function initStore() {
     ST.store.onChange(async () => {
       applySnapshot(ST.store.snapshot());
       if (ST.current) {
-        const fresh = await ST.store.getShipment(ST.current.shipment.tracking_no);
+        const fresh = await ST.store.getShipment(ST.current.shipment);
         ST.current = fresh && fresh.shipment ? fresh : null;
       }
       renderCurrentView(true);
@@ -428,11 +430,13 @@ function productsById() {
 function aliasesOf(sku) {
   return ST.aliases.filter((a) => a.sku === sku);
 }
-function itemsOf(tracking) {
-  return ST.items.filter((i) => i.tracking_no === tracking).sort((a, b) => a.id - b.id);
+/* 품목은 shipment_id 로 찾는다(없으면 tracking_no).
+   송장번호가 아직 null 인 '송장 대기' 주문이 여러 건이어도 서로 섞이지 않는다. */
+function itemsOf(ship) {
+  return ST.items.filter((i) => itemBelongsToShipment(i, ship)).sort((a, b) => a.id - b.id);
 }
-function shipmentOf(tracking) {
-  return ST.shipments.find((s) => s.tracking_no === tracking);
+function shipmentOf(target) {
+  return resolveShipment(ST.shipments, target);
 }
 function batchList() {
   /* 송장 파일로 등록된 배치 이름. 화면 필터가 아니라 기록 확인용으로 남긴다. */
@@ -520,19 +524,19 @@ function outboundGroups() {
   const day = refreshDay();
   const split = splitShipments(ST.shipments, day);
   const closed = new Set();
-  split.todayClosed.forEach((s) => closed.add(String(s.tracking_no)));
+  split.todayClosed.forEach((s) => closed.add(shipmentKey(s)));
   const ready = [];
   const wait = [];
   const done = [];
   const past = [];
   split.todayOpen.forEach((s) => {
     if (isTrackingMissing(s)) { wait.push(s); return; }
-    if (closed.has(String(s.tracking_no))) return;
+    if (closed.has(shipmentKey(s))) return;
     ready.push(s);
   });
   split.todayDone.forEach((s) => done.push(s));
   split.pastOpen.forEach((s) => {
-    if (isTrackingMissing(s) || closed.has(String(s.tracking_no))) return;
+    if (isTrackingMissing(s) || closed.has(shipmentKey(s))) return;
     past.push(s);
   });
   return { day: day, ready: ready, wait: wait, done: done, past: past, split: split };
@@ -544,7 +548,7 @@ function sortOut(list) {
   if (mode === 'name') arr.sort((a, b) => String(a.recipient || '').localeCompare(String(b.recipient || ''), 'ko'));
   else if (mode === 'new') arr.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
   else arr.sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0) ||
-    String(a.tracking_no).localeCompare(String(b.tracking_no)));
+    String(shipLabel(a)).localeCompare(String(shipLabel(b))));
   return arr;
 }
 
@@ -553,7 +557,7 @@ function matchesQuery(s, q) {
   if (norm(s.recipient).indexOf(q) !== -1) return true;
   if (norm(shipLabel(s)).indexOf(q) !== -1) return true;
   if (norm(s.order_no).indexOf(q) !== -1) return true;
-  return itemsOf(s.tracking_no).some((i) =>
+  return itemsOf(s).some((i) =>
     norm(i.clean_item_name).indexOf(q) !== -1 || norm(i.raw_item_name).indexOf(q) !== -1 || norm(i.sku).indexOf(q) !== -1);
 }
 
@@ -623,7 +627,7 @@ function trackingHtml(s) {
 }
 
 function listRowHtml(s, group, active, prodMap) {
-  const items = itemsOf(s.tracking_no);
+  const items = itemsOf(s);
   const scanned = items.reduce((a, b) => a + Math.min(b.scanned_qty, b.required_qty), 0);
   const qty = items.reduce((a, b) => a + b.required_qty, 0) || s.total_qty || 0;
   const tags = [];
@@ -636,7 +640,7 @@ function listRowHtml(s, group, active, prodMap) {
   const summary = items.length
     ? items.map((i) => (i.sku ? (map.get(i.sku) || {}).name || i.clean_item_name : i.clean_item_name || i.raw_item_name)).join(' / ')
     : '품목 없음';
-  return '<div class="olrow ' + group + (active === String(s.tracking_no) ? ' active' : '') + '" data-tracking="' + esc(s.tracking_no) + '"' +
+  return '<div class="olrow ' + group + (active === shipmentKey(s) ? ' active' : '') + '" data-ship="' + esc(shipmentKey(s)) + '"' +
       ' role="button" tabindex="0" aria-label="' + esc((s.recipient || '수하인 없음') + ' ' + shipLabel(s)) + '">' +
     '<div class="olrow-line"><span class="olrow-name">' + esc(s.recipient || '수하인 없음') + '</span>' + tags.join('') + '</div>' +
     '<div class="olrow-sub">' +
@@ -686,7 +690,7 @@ function renderOutList(groups) {
   const wrap = $('#outRows');
   if (!wrap) return;
   const rows = listRows(groups);
-  const active = ST.current ? String(ST.current.shipment.tracking_no) : null;
+  const active = ST.current ? shipmentKey(ST.current.shipment) : null;
   const prodMap = productsById();
   wrap.innerHTML = rows.length ? rows.map((r) => listRowHtml(r.s, r.group, active, prodMap)).join('') : listEmptyHtml(groups);
   renderFoot(groups);
@@ -812,7 +816,7 @@ function renderTicket() {
         '<span>총 ' + totalRequired + '개</span>' +
         (ship.order_no ? '<span>주문 ' + esc(ship.order_no) + '</span>' : '') +
       '</div>' +
-      (noTrack ? '<div class="ticket-note">송장번호가 아직 없습니다. 택배사 엑셀이 등록되면 이 송장으로 스캔 검수할 수 있습니다.</div>' : '') +
+      (noTrack ? '<div class="ticket-note">송장번호가 아직 없습니다. 송장번호가 등록되면 이 주문을 스캔 검수할 수 있습니다.</div>' : '') +
     '</div>' +
     '<ul class="items">' + rows + '</ul>' +
     '<div class="ticket-actions">' +
@@ -853,9 +857,9 @@ function renderScanMiss() {
   '</div>';
 }
 
-async function loadShipment(tracking) {
+async function loadShipment(target) {
   if (!ST.store) return;
-  const data = await ST.store.getShipment(tracking);
+  const data = await ST.store.getShipment(target);
   if (!data || !data.shipment) { toast('송장을 찾을 수 없습니다', 'err'); return; }
   ST.current = data;
   ST.lastScan = null;
@@ -867,10 +871,10 @@ async function loadShipment(tracking) {
 function nextPending() {
   /* 자동으로 다음 송장을 열 때도 오늘 검수 가능한 목록 안에서만 고른다 */
   const sorted = sortOut(outboundGroups().ready);
-  const current = ST.current ? ST.current.shipment.tracking_no : null;
-  const idx = sorted.findIndex((s) => s.tracking_no === current);
+  const current = ST.current ? shipmentKey(ST.current.shipment) : null;
+  const idx = sorted.findIndex((s) => shipmentKey(s) === current);
   if (idx >= 0 && sorted[idx + 1]) return sorted[idx + 1];
-  return sorted.find((s) => s.tracking_no !== current) || null;
+  return sorted.find((s) => shipmentKey(s) !== current) || null;
 }
 
 function findShipmentByCode(code) {
@@ -878,7 +882,7 @@ function findShipmentByCode(code) {
   for (let i = 0; i < list.length; i++) {
     const key = String(list[i]).replace(/[\s-]/g, '');
     if (!key) continue;
-    const hit = ST.shipments.find((s) => String(s.tracking_no).replace(/[\s-]/g, '') === key);
+    const hit = ST.shipments.find((s) => s.tracking_no != null && String(s.tracking_no).replace(/[\s-]/g, '') === key);
     if (hit) return hit;
   }
   return null;
@@ -910,17 +914,17 @@ async function handleScan(raw) {
   const ship = findShipmentByCode(code);
   if (ship) {
     if (ship.status === 'completed') {
-      scanError('이미 검수 완료', '운송장 ' + ship.tracking_no + ' / 완료 ' + fmtDateTime(ship.completed_at));
+      scanError('이미 검수 완료', '운송장 ' + shipLabel(ship) + ' / 완료 ' + fmtDateTime(ship.completed_at));
       return;
     }
     /* 이전 날짜·마감된 송장도 화면에서 열면 바로 검수할 수 있다. */
-    if (ST.current && ST.current.shipment.tracking_no === ship.tracking_no) {
+    if (ST.current && shipmentKey(ST.current.shipment) === shipmentKey(ship)) {
       flash('info', '검수 중', '이미 열려 있는 송장입니다', 800);
       scanResetHint();
       return;
     }
-    await loadShipment(ship.tracking_no);
-    const items = itemsOf(ship.tracking_no);
+    await loadShipment(ship);
+    const items = itemsOf(ship);
     flashOk('송장 확인', (ship.recipient || '') + ' / 품목 ' + items.length + '건');
     scanResetHint();
     return;
@@ -954,6 +958,12 @@ async function handleScan(raw) {
     return;
   }
 
+  /* 스캔 RPC 는 실제 송장번호로 행을 찾는다. 송장번호가 아직 없는 주문은 번호가 붙은 뒤에 검수한다. */
+  if (isTrackingMissing(ST.current.shipment)) {
+    scanError('송장번호가 아직 없습니다', '송장번호가 등록되면 이 주문을 스캔 검수할 수 있습니다');
+    return;
+  }
+
   const items = ST.current.items;
   const matching = items.filter((i) => i.sku === product.sku);
   if (!matching.length) {
@@ -968,18 +978,19 @@ async function handleScan(raw) {
   }
 
   const prevQty = target.scanned_qty;
-  const res = await ST.store.scanItem(ST.current.shipment.tracking_no, target.id);
+  const res = await ST.store.scanItem(ST.current.shipment, target.id);
   if (!res || !res.ok) {
     if (res && res.error === 'already_completed') { scanError('이미 출고 완료', '다른 기기에서 먼저 확정된 송장입니다'); await reload(); renderOutbound(); return; }
     if (res && res.error === 'over_qty') { scanError('수량 초과', product.name); return; }
+    if (res && res.error === 'tracking_missing') { scanError('송장번호가 아직 없습니다', '송장번호가 등록되면 이 주문을 스캔 검수할 수 있습니다'); return; }
     scanError('스캔을 저장하지 못했습니다', rpcErrorText(res));
     return;
   }
 
   applySnapshot(ST.store.snapshot());
-  const fresh = await ST.store.getShipment(ST.current.shipment.tracking_no);
+  const fresh = await ST.store.getShipment(ST.current.shipment);
   if (fresh && fresh.shipment) ST.current = fresh;
-  ST.lastScan = { tracking: ST.current.shipment.tracking_no, itemId: target.id, prevQty: prevQty };
+  ST.lastScan = { key: shipmentKey(ST.current.shipment), tracking: ST.current.shipment.tracking_no, itemId: target.id, prevQty: prevQty };
 
   const item = (ST.current.items || []).find((i) => String(i.id) === String(target.id)) || target;
   const remain = ST.current.items.filter((i) => i.scanned_qty < i.required_qty).length;
@@ -995,18 +1006,25 @@ async function handleScan(raw) {
 
 async function finishShipment() {
   const ship = ST.current.shipment;
-  const tracking = ship.tracking_no;
-  const res = await ST.store.completeShipment(tracking);
+  if (isTrackingMissing(ship)) {
+    scanError('송장번호가 아직 없습니다', '송장번호가 등록되면 출고 확정할 수 있습니다');
+    return;
+  }
+  const res = await ST.store.completeShipment(ship);
   if (!res || !res.ok) {
     if (res && res.error === 'already_completed') {
       scanError('이미 출고 완료', '다른 기기에서 먼저 확정된 송장입니다');
       await reload(); ST.current = null; renderOutbound();
       return;
     }
+    if (res && res.error === 'tracking_missing') {
+      scanError('송장번호가 아직 없습니다', '송장번호가 등록되면 출고 확정할 수 있습니다');
+      return;
+    }
     scanError('출고 확정 실패', (res && res.error) || '잠시 후 다시 시도하세요');
     return;
   }
-  flash('ok', '검수 완료', (ship.recipient || '') + ' / ' + tracking + ' / 재고 차감 완료', 1500);
+  flash('ok', '검수 완료', (ship.recipient || '') + ' / ' + shipLabel(ship) + ' / 재고 차감 완료', 1500);
   sndComplete();
   buzz([30, 40, 30]);
   ST.current = null;
@@ -1014,7 +1032,7 @@ async function finishShipment() {
   await reload();
   if (settings.autoNext) {
     const next = nextPending();
-    if (next) { await loadShipment(next.tracking_no); }
+    if (next) { await loadShipment(next); }
   }
   renderOutbound();
   setTimeout(focusScan, 60);
@@ -1091,12 +1109,14 @@ function startDayWatch() {
 async function undoLastScan() {
   if (!ST.lastScan || !ST.store) return;
   if (!requirePerm('can_outbound')) return;
-  const { tracking, itemId, prevQty } = ST.lastScan;
-  const res = await ST.store.setItemQty(tracking, itemId, prevQty);
+  const { key, tracking, itemId, prevQty } = ST.lastScan;
+  const target = key || tracking;
+  if (!target) return;
+  const res = await ST.store.setItemQty(target, itemId, prevQty);
   if (!res || !res.ok) { toast('되돌리지 못했습니다', 'err'); return; }
   ST.lastScan = null;
   await reload();
-  const fresh = await ST.store.getShipment(tracking);
+  const fresh = await ST.store.getShipment(target);
   if (fresh && fresh.shipment) ST.current = fresh;
   renderOutbound();
   toast('마지막 스캔을 되돌렸습니다');
@@ -1107,6 +1127,7 @@ function openManualQty() {
   if (!ST.current) return;
   if (!requirePerm('can_outbound')) return;
   const ship = ST.current.shipment;
+  if (isTrackingMissing(ship)) { toast('송장번호가 아직 없는 주문은 수량을 바꿀 수 없습니다', 'err', 3600); return; }
   const items = ST.current.items;
   const body = document.createElement('div');
   body.innerHTML =
@@ -1120,7 +1141,7 @@ function openManualQty() {
     '</div>';
   const m = openModal({
     title: '수량 직접 입력',
-    sub: ship.recipient + ' / ' + ship.tracking_no,
+    sub: ship.recipient + ' / ' + shipLabel(ship),
     body: body,
     footer: '<button class="btn" data-cancel>취소</button><button class="btn primary" data-save>저장</button>'
   });
@@ -1129,11 +1150,12 @@ function openManualQty() {
     const rows = $$('[data-item]', m.el);
     for (const row of rows) {
       const qty = $('[data-qty]', row).value;
-      await ST.store.setItemQty(ship.tracking_no, row.dataset.item, qty);
+      const saved = await ST.store.setItemQty(ship, row.dataset.item, qty);
+      if (saved && saved.ok === false) { toast(rpcErrorText(saved), 'err', 3600); return; }
     }
     m.close();
     await reload();
-    const fresh = await ST.store.getShipment(ship.tracking_no);
+    const fresh = await ST.store.getShipment(ship);
     if (fresh && fresh.shipment) ST.current = fresh;
     renderOutbound();
     const remaining = ST.current.items.filter((i) => i.scanned_qty < i.required_qty).length;
@@ -1149,9 +1171,9 @@ async function mapItemSku(item) {
   const product = await pickProduct(group);
   if (!product) return;
   await ST.store.addAlias(item.raw_item_name, product.sku);
-  await ST.store.assignItemSku(ST.current.shipment.tracking_no, item.id, product.sku);
+  await ST.store.assignItemSku(ST.current.shipment, item.id, product.sku);
   await reload();
-  const fresh = await ST.store.getShipment(ST.current.shipment.tracking_no);
+  const fresh = await ST.store.getShipment(ST.current.shipment);
   if (fresh && fresh.shipment) ST.current = fresh;
   renderOutbound();
   toast(product.sku + ' 에 연결했습니다', 'ok');
@@ -1353,7 +1375,7 @@ function openImportReview(parsed) {
       const skipped = (result && (result.skipped || (result.skippedList || []).length)) || 0;
       toast('송장 ' + parsed.shipments.length + '건 등록' + (skipped ? ' / 이미 완료된 ' + skipped + '건 제외' : ''), 'ok', 3600);
       const first = nextPending();
-      if (first) await loadShipment(first.tracking_no);
+      if (first) await loadShipment(first);
     } catch (e) {
       ST.importing = false;
       importBtn.disabled = false;
@@ -1577,7 +1599,7 @@ function renderStock() {
       '<div class="st-card"><b>' + ST.products.length + '</b><span>등록 SKU</span></div>' +
       '<div class="st-card ok"><b>' + totalStock + '</b><span>총 재고</span></div>' +
       '<div class="st-card warn"><b>' + zero + '</b><span>재고 0 이하 SKU</span></div>' +
-      '<div class="st-card"><b>' + aliasCount + '</b><span>쇼핑몰 연결 (별칭)</span></div>';
+      '<div class="st-card"><b>' + aliasCount + '</b><span>송장 별칭</span></div>';
   }
 
   if (!rows.length) {
@@ -1588,7 +1610,7 @@ function renderStock() {
   }
 
   ST.stockRows = rows;
-  const head = '<thead><tr><th class="pick"><input type="checkbox" data-pick-all aria-label="보이는 상품 전체 선택" /></th><th>SKU</th><th>상품명</th><th class="num">현재고</th><th class="num">쇼핑몰 연결</th><th class="actions">관리</th></tr></thead>';
+  const head = '<thead><tr><th class="pick"><input type="checkbox" data-pick-all aria-label="보이는 상품 전체 선택" /></th><th>SKU</th><th>상품명</th><th class="num">현재고</th><th class="num">송장 별칭</th><th class="actions">관리</th></tr></thead>';
   const bodyRows = rows.map((p) => {
     const aliases = aliasesOf(p.sku);
     const expanded = ST.expandedSku === p.sku;
@@ -1612,7 +1634,7 @@ function renderStock() {
           (aliases.length ? aliases.map((a) =>
             '<span class="alias-chip">' + esc(a.alias_name) + '<button data-act="del-alias" data-id="' + esc(a.id) + '" aria-label="별칭 삭제">' + ICON.x + '</button></span>'
           ).join('') : '<span class="dim small">연결된 별칭이 없습니다</span>') +
-          '<span class="alias-add"><input class="input" data-alias-input placeholder="쇼핑몰 물품명 또는 바코드" /><button class="btn small" data-act="add-alias">추가</button></span>' +
+          '<span class="alias-add"><input class="input" data-alias-input placeholder="송장 물품명 또는 바코드" /><button class="btn small" data-act="add-alias">추가</button></span>' +
         '</div>' +
         '<div class="muted small" style="margin-top:6px">여기 등록한 표기는 엑셀 업로드와 바코드 스캔에서 모두 이 SKU로 인식됩니다.</div>' +
       '</td></tr>';
@@ -2429,15 +2451,15 @@ function bindGlobal() {
   $('#listSearch').addEventListener('input', debounce((e) => { ST.listQuery = e.target.value; renderOutbound(); }, 120));
   $('#listSort').addEventListener('change', (e) => { ST.listSort = e.target.value; renderOutbound(); });
   $('#outRows').addEventListener('click', (e) => {
-    const row = e.target.closest('[data-tracking]');
-    if (row) loadShipment(row.dataset.tracking);
+    const row = e.target.closest('[data-ship]');
+    if (row) loadShipment(row.dataset.ship);
   });
   $('#outRows').addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
-    const row = e.target.closest('[data-tracking]');
+    const row = e.target.closest('[data-ship]');
     if (!row) return;
     e.preventDefault();
-    loadShipment(row.dataset.tracking);
+    loadShipment(row.dataset.ship);
   });
   $('#btnCloseDay').addEventListener('click', () => closeDay());
   $('#btnReopenDay').addEventListener('click', () => reopenDay());
@@ -2611,7 +2633,7 @@ function bindGlobal() {
     const sort = $('#stockSort');
     if (sort) sort.value = 'stock';
     renderStock();
-    toast('재고 0 또는 쇼핑몰 연결 없는 SKU ' + list.length + '개를 위로 모았습니다', 'ok', 3600);
+    toast('재고 0 또는 송장 별칭 없는 SKU ' + list.length + '개를 위로 모았습니다', 'ok', 3600);
   });
 
   $('#btnAccountsRefresh').addEventListener('click', () => loadAccounts());
@@ -2891,7 +2913,7 @@ async function afterEnter() {
     const wanted = new URLSearchParams(location.search).get('tracking');
     if (wanted) {
       const ship = findShipmentByCode(wanted);
-      if (ship && ship.status === 'pending') await loadShipment(ship.tracking_no);
+      if (ship && ship.status === 'pending') await loadShipment(ship);
       else if (ship) toast('이미 출고 완료된 송장입니다', 'err');
       else toast('명세에 없는 운송장번호입니다', 'err');
     }
