@@ -246,6 +246,39 @@ export function createLocalStore() {
       return { ok: true, stock: target, log: log, product: product };
     },
 
+    /* 엑셀 일괄 수정: 항목마다 목표 수량을 넣고 조정 로그를 남긴다. */
+    async applyStockEdits(items, note) {
+      const label = note || '엑셀 일괄 수정';
+      const done = [];
+      let changed = 0;
+      let before = 0;
+      let after = 0;
+      (items || []).forEach((it) => {
+        const product = db.products.find((p) => p.sku === it.sku);
+        if (!product) return;
+        const target = parseInt(it.qty, 10);
+        if (isNaN(target)) return;
+        const old = product.stock || 0;
+        const diff = target - old;
+        before += old; after += target;
+        done.push({ sku: it.sku, before: old, after: target, delta: diff });
+        if (diff === 0) return;
+        product.stock = target;
+        product.updated_at = nowIso();
+        db.logs.push({
+          id: ++db.seq.log, type: 'ADJUST', tracking_no: '', recipient: '', sku: it.sku,
+          product_name: product.name, qty_change: diff, stock_after: target,
+          note: label, created_at: nowIso()
+        });
+        changed += 1;
+      });
+      save(); emit();
+      return {
+        ok: true, changed: changed, unchanged: done.length - changed,
+        total_before: before, total_after: after, total_delta: after - before, items: done
+      };
+    },
+
     async getLogs(filter) {
       const f = filter || {};
       let rows = db.logs.slice();
@@ -333,6 +366,57 @@ export function createCloudStore(url, anonKey, opts) {
       throw err;
     }
     return res.data;
+  }
+
+  /* RPC 자체가 없는 DB(마이그레이션 전)인지 */
+  function missingFunction(error) {
+    if (!error) return false;
+    if (error.code === 'PGRST202' || error.code === '42883') return true;
+    return /could not find the function|function .* does not exist/i.test(error.message || '');
+  }
+
+  /* wms_excel_apply_stock 이 없는 DB용 대체 경로.
+     한 건씩 기존 RPC를 부르므로 도중에 실패하면 앞의 건만 반영된 상태가 남는다.
+     그래서 몇 건이 반영됐는지를 오류에 담아 화면이 그대로 알 수 있게 한다. */
+  async function applyStockOneByOne(list, label) {
+    const done = [];
+    let before = 0;
+    let after = 0;
+    let used = '';
+    for (let i = 0; i < list.length; i++) {
+      const it = list[i];
+      let res = await client.rpc('wms_sync_adjust_physical', {
+        p_sku: it.sku, p_new_physical: Number(it.qty), p_expected_version: null,
+        p_note: label, p_force: true, p_warehouse: 'WH_MAIN'
+      });
+      if (res.error && missingFunction(res.error)) {
+        res = await client.rpc('wms_adjust', { p_sku: it.sku, p_new_stock: Number(it.qty), p_note: label });
+        used = 'wms_adjust';
+      } else if (!res.error) {
+        used = 'wms_sync_adjust_physical';
+      }
+      if (res.error) {
+        const err = new Error(res.error.message || '재고를 반영하지 못했습니다');
+        err.applied = done.length;
+        throw err;
+      }
+      const data = res.data || {};
+      if (data.ok === false) {
+        const err = new Error(data.error || '재고를 반영하지 못했습니다');
+        err.applied = done.length;
+        err.rpc = data;
+        throw err;
+      }
+      if (!data.unchanged) {
+        done.push({ sku: it.sku, before: it.expected, after: it.qty, delta: Number(it.qty) - Number(it.expected) });
+      }
+      before += Number(it.expected) || 0;
+      after += Number(it.qty) || 0;
+    }
+    return {
+      ok: true, fallback: used, changed: done.length, unchanged: list.length - done.length,
+      total_before: before, total_after: after, total_delta: after - before, items: done
+    };
   }
 
   const store = {
@@ -460,6 +544,35 @@ export function createCloudStore(url, anonKey, opts) {
       const res = await must(client.rpc('wms_adjust', { p_sku: sku, p_new_stock: Number(newStock), p_note: note || '재고 실사 조정' }), 'wms_adjust');
       await store.refresh(); emit();
       return res;
+    },
+
+    /* 엑셀 일괄 수정. 목표 수량(items[].qty)과 화면에서 본 기존 수량(expected)을 함께 보낸다.
+       DB 함수가 한 트랜잭션으로 products.stock 과 inventory_balances.physical_qty 를 함께 맞추고
+       inventory_logs 에 조정 이력을 남긴다. 그 사이 다른 기기에서 재고가 바뀐 행이 있으면
+       (expected 불일치) 아무것도 바꾸지 않고 돌려준다. */
+    async applyStockEdits(items, note) {
+      const list = (items || [])
+        .map((i) => ({ sku: String(i.sku || '').trim().toUpperCase(), qty: Number(i.qty), expected: Number(i.expected) }))
+        .filter((i) => i.sku && isFinite(i.qty));
+      if (!list.length) return { ok: false, error: 'empty' };
+      const label = note || '엑셀 일괄 수정';
+
+      const res = await client.rpc('wms_excel_apply_stock', {
+        p_items: list, p_note: label, p_warehouse: 'WH_MAIN', p_force: true
+      });
+      if (!res.error) {
+        await store.refresh(); emit();
+        return Object.assign({ ok: true }, res.data || {});
+      }
+      if (!missingFunction(res.error)) {
+        const err = new Error(res.error.message || '재고를 반영하지 못했습니다');
+        err.code = res.error.code;
+        throw err;
+      }
+
+      const out = await applyStockOneByOne(list, label);
+      await store.refresh(); emit();
+      return out;
     },
 
     async getLogs(filter) {

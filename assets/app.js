@@ -1,12 +1,15 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261215d';
+import { createLocalStore, createCloudStore, localDateKey } from './lib/store.js?v=20261216b';
 import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey } from './lib/parse.js?v=20261215d';
 import { readFile } from './lib/import.js?v=20261215d';
 import { createLabelPrinter } from './lib/labels.js?v=20261215d';
 import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing } from './lib/active.js?v=20261215d';
 import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261215d';
+import {
+  buildStockWorkbook, parseStockWorkbook, buildApplyItems
+} from './lib/stockexcel.js?v=20261216b';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
@@ -1763,6 +1766,158 @@ async function restoreStock(file) {
   }
 }
 
+/* ---------------- 재고 엑셀 (내보내기 · 일괄 수정) ---------------- */
+
+/* 전체 재고를 재혁 님이 보기 편한 열로 내려받는다. 수량만 고쳐서 그대로 다시 올리면 된다. */
+function downloadStockExcel() {
+  if (!ST.products.length) { toast('내보낼 상품이 없습니다', 'err'); return; }
+  try {
+    const wb = buildStockWorkbook(XLSX, ST.products);
+    XLSX.writeFile(wb, 'analo_재고_' + todayKey() + '.xlsx');
+    toast('재고 ' + ST.products.length + '종을 엑셀로 내려받았습니다', 'ok', 3200);
+  } catch (e) {
+    toast('엑셀을 만들지 못했습니다. ' + (e && e.message ? e.message : ''), 'err', 4200);
+  }
+}
+
+function stockApplyErrorText(res) {
+  if (!res) return '잠시 후 다시 시도하세요';
+  if (res.error === 'forbidden') return forbiddenMessage(res.need || 'can_adjust_stock');
+  if (res.error === 'empty') return '반영할 행이 없습니다';
+  if (res.error === 'NEEDS_CONFIRMATION') return '변동 폭이 큰 SKU가 있어 확인이 필요합니다';
+  if (res.error === 'invalid') {
+    const parts = [];
+    const conflict = res.conflict || [];
+    const below = res.below || [];
+    const bad = res.bad || [];
+    if (conflict.length) parts.push('미리보기 뒤에 재고가 바뀐 SKU ' + conflict.length + '건(' + conflict.slice(0, 3).map((x) => x.sku).join(', ') + ')');
+    if (below.length) parts.push('예약·불량보다 적게 만드는 SKU ' + below.length + '건(' + below.slice(0, 3).map((x) => x.sku).join(', ') + ')');
+    if (bad.length) parts.push('없는 SKU·잘못된 수량 ' + bad.length + '건(' + bad.slice(0, 3).map((x) => x.sku || 'SKU 없음').join(', ') + ')');
+    return '아무것도 바꾸지 않았습니다. ' + parts.join(' / ') + ' — 다시 내려받아 확인한 뒤 올려 주세요';
+  }
+  return rpcErrorText(res);
+}
+
+function stockChangeRowsHtml(result, limit) {
+  const max = limit || 300;
+  const rows = result.matched.slice(0, max);
+  const body = rows.map((e) => {
+    const sign = e.delta > 0 ? '+' : '';
+    const style = e.delta > 0 ? ' style="color:var(--ok)"' : ' style="color:var(--err)"';
+    return '<tr>' +
+      '<td class="sku mono">' + esc(e.sku) + '</td>' +
+      '<td><div class="name">' + esc(e.name || '') + '</div></td>' +
+      '<td class="num mono">' + e.before + '</td>' +
+      '<td class="num mono"><b>' + e.after + '</b></td>' +
+      '<td class="num mono"' + style + '>' + sign + e.delta + '</td>' +
+    '</tr>';
+  }).join('');
+  const more = result.matched.length > max
+    ? '<tr><td colspan="5" class="dim small">…외 ' + (result.matched.length - max) + '건</td></tr>'
+    : '';
+  return '<div class="table-wrap" style="max-height:340px">' +
+    '<table class="table"><thead><tr><th>SKU</th><th>상품명</th><th class="num">기존</th><th class="num">변경</th><th class="num">차이</th></tr></thead>' +
+    '<tbody>' + body + more + '</tbody></table></div>';
+}
+
+async function openStockUpload(file) {
+  if (!file) return;
+  if (!requirePerm('can_adjust_stock')) return;
+  if (!/\.(xlsx|xls|csv)$/i.test(file.name || '')) {
+    toast('엑셀 파일(.xlsx)만 올릴 수 있습니다', 'err');
+    return;
+  }
+
+  let wb;
+  try {
+    const buf = await file.arrayBuffer();
+    wb = XLSX.read(buf, { type: 'array' });
+  } catch (e) {
+    toast('엑셀을 읽지 못했습니다. ' + (e && e.message ? e.message : ''), 'err', 4200);
+    return;
+  }
+
+  const result = parseStockWorkbook(XLSX, wb, ST.products);
+  if (!result || !result.ok) {
+    toast('재고 표를 찾지 못했습니다. SKU 열과 현재고(수량) 열이 있는 시트를 올려 주세요', 'err', 5000);
+    return;
+  }
+
+  const t = result.totals;
+  const deltaText = (t.delta > 0 ? '+' : '') + t.delta;
+  const canApply = result.matched.length > 0 && result.errors.length === 0;
+
+  const warn = [];
+  if (result.unmatched.length) {
+    warn.push('<div class="warn-box">엑셀에만 있고 등록되지 않은 행 ' + result.unmatched.length + '건은 건너뜁니다' +
+      ' (' + result.unmatched.slice(0, 5).map((x) => esc(x.label) + ' ' + x.qty).join(', ') +
+      (result.unmatched.length > 5 ? ' …' : '') + ')</div>');
+  }
+  if (result.blanks) {
+    warn.push('<div class="warn-box">수량이 비어 있는 행 ' + result.blanks + '건은 건너뜁니다(0으로 넣지 않습니다)</div>');
+  }
+  if (result.errors.length) {
+    const why = { bad_qty: '숫자가 아님', negative: '음수', duplicate: '같은 SKU가 다른 수량으로 두 번' };
+    warn.push('<div class="error-box">고칠 행이 ' + result.errors.length + '건 있습니다. 이 파일은 반영할 수 없습니다' +
+      ' (' + result.errors.slice(0, 5).map((x) => (x.row ? x.row + '행 ' : '') + esc(x.label || x.sku || '') + ' · ' + (why[x.reason] || x.reason)).join(', ') +
+      (result.errors.length > 5 ? ' …' : '') + ')</div>');
+  }
+
+  const body = document.createElement('div');
+  body.innerHTML =
+    '<div class="muted small" style="margin-bottom:10px">' + esc(file.name) + ' · ' + esc(result.sheet) + ' 시트 · ' +
+      '머리말 ' + result.headerRow + '행 기준</div>' +
+    '<div class="stat-strip">' +
+      '<div class="st-card ' + (result.matched.length ? 'warn' : '') + '"><b>' + result.matched.length + '</b><span>바뀌는 SKU</span></div>' +
+      '<div class="st-card"><b>' + t.before + ' → ' + t.after + '</b><span>총 재고 (' + deltaText + ')</span></div>' +
+      '<div class="st-card"><b>' + result.unchanged.length + '</b><span>변동 없음</span></div>' +
+      '<div class="st-card ' + (result.unmatched.length ? 'warn' : '') + '"><b>' + result.unmatched.length + '</b><span>미등록 행</span></div>' +
+    '</div>' +
+    (result.matched.length ? stockChangeRowsHtml(result) : '<div class="empty-line">바뀌는 수량이 없습니다. 엑셀의 현재고가 지금 재고와 같습니다</div>') +
+    warn.join('') +
+    '<div class="muted small" style="margin-top:12px">엑셀의 수량이 <b>현재고</b>로 그대로 들어갑니다(차이가 아니라 절대값). ' +
+      '상품명·메모는 바뀌지 않고, 수량이 바뀐 SKU는 조정 이력이 남습니다.</div>';
+
+  const m = openModal({
+    title: '재고 엑셀 미리보기',
+    sub: canApply ? result.matched.length + '개 SKU를 바꿉니다. 확인 후 적용을 누르세요' : '아직 반영하지 않았습니다',
+    size: 'wide',
+    body: body,
+    footer: '<span class="spacer"></span><button class="btn" data-cancel>취소</button>' +
+      '<button class="btn primary" data-apply' + (canApply ? '' : ' disabled') + '>적용</button>',
+    autofocus: false
+  });
+  $('[data-cancel]', m.el).addEventListener('click', m.close);
+
+  const applyBtn = $('[data-apply]', m.el);
+  applyBtn.addEventListener('click', async () => {
+    if (applyBtn.disabled) return;
+    applyBtn.disabled = true;
+    applyBtn.textContent = '반영 중…';
+    const items = buildApplyItems(result);
+    const note = "'" + (file.name || '엑셀') + "' 엑셀 일괄 수정";
+    try {
+      const res = await ST.store.applyStockEdits(items, note);
+      if (!res || res.ok === false) {
+        applyBtn.disabled = false;
+        applyBtn.textContent = '적용';
+        toast(stockApplyErrorText(res), 'err', 6000);
+        return;
+      }
+      m.close();
+      await reload();
+      renderStock();
+      const d = Number(res.total_delta || 0);
+      toast('재고 ' + (res.changed || 0) + '건을 반영했습니다 (총 재고 ' + (d > 0 ? '+' : '') + d + ')', 'ok', 4200);
+    } catch (e) {
+      applyBtn.disabled = false;
+      applyBtn.textContent = '적용';
+      const applied = e && e.applied ? ' (' + e.applied + '건 반영 후 중단)' : '';
+      toast('반영하지 못했습니다' + applied + '. ' + (e && e.message ? e.message : ''), 'err', 6000);
+    }
+  });
+}
+
 /* ---------------- 내역 ---------------- */
 
 async function refreshLogs() {
@@ -2151,6 +2306,13 @@ function bindGlobal() {
   });
   $('#btnStockExport').addEventListener('click', exportStock);
   $('#btnStockRestore').addEventListener('click', () => $('#restoreInput').click());
+  $('#btnStockDownloadExcel').addEventListener('click', downloadStockExcel);
+  $('#btnStockUpload').addEventListener('click', () => $('#stockUploadInput').click());
+  $('#stockUploadInput').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    openStockUpload(file).catch((err) => toast('엑셀을 처리하지 못했습니다', 'err'));
+  });
   $('#restoreInput').addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
     e.target.value = '';

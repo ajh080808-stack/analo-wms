@@ -187,6 +187,9 @@
         <button class="btn" id="btnLabelSelected" data-perm="can_print_label" type="button" disabled>선택 상품 바코드 출력</button>
         <button class="btn" id="btnLabelAll" data-perm="can_print_label" type="button">전체 상품 바코드 출력</button>
         <button class="btn" id="btnProductNew" data-perm="can_manage_products" type="button">상품 추가</button>
+        <button class="btn" id="btnStockDownloadExcel" type="button">재고 엑셀 받기</button>
+        <button class="btn" id="btnStockUpload" data-perm="can_adjust_stock" type="button">재고 엑셀 올리기</button>
+        <input type="file" id="stockUploadInput" accept=".xlsx,.xls,.csv" hidden />
         <button class="btn" id="btnStockExport" type="button">엑셀 백업</button>
         <input type="file" id="restoreInput" accept=".xlsx,.xls" hidden />
         <button class="btn" id="btnStockRestore" data-perm="can_manage_products" type="button">복원</button>
@@ -349,6 +352,6 @@
 <script src="assets/vendor/html5-qrcode.min.js"></script>
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/qrcode.min.js"></script>
-<script type="module" src="assets/app.js?v=20261216a"></script>
+<script type="module" src="assets/app.js?v=20261216b"></script>
 </body>
 </html>
