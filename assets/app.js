@@ -23,6 +23,16 @@ function esc(value) {
   })[c]);
 }
 function pad(n) { return String(n).padStart(2, '0'); }
+
+/* 송장번호가 아직 없는(미등록) 행의 표시값.
+   서버가 내려 주는 display_key 가 있으면 그것, 없으면 '미등록-{shipment_id}', 마지막으로 송장번호.
+   실제 송장번호가 붙으면 display_key 도 그 송장번호다.
+   조회·스캔·완료 처리는 지금처럼 tracking_no 를 그대로 쓴다(로직 변경 없음). */
+function shipLabel(ship) {
+  if (!ship) return '';
+  return ship.display_key || ship.tracking_no
+    || (ship.shipment_id != null ? '미등록-' + ship.shipment_id : '');
+}
 function todayKey() { return localDateKey(new Date()); }
 function fmtTime(v) {
   const d = new Date(v);
@@ -628,7 +638,7 @@ function renderTicket() {
     '<div class="ticket-head">' +
       '<div class="ticket-recipient">' + esc(ship.recipient || '수하인 없음') + '</div>' +
       '<div class="ticket-meta">' +
-        '<span class="tracking mono">' + esc(ship.tracking_no) + '</span>' +
+        '<span class="tracking mono">' + esc(shipLabel(ship)) + '</span>' +
         '<span>품목 ' + items.length + '건</span>' +
         '<span>총 ' + totalRequired + '개</span>' +
         (ship.order_no ? '<span>주문 ' + esc(ship.order_no) + '</span>' : '') +
@@ -676,8 +686,8 @@ function renderBoard() {
     const qty = items.reduce((a, b) => a + b.required_qty, 0) || s.total_qty;
     const noTracking = isTrackingMissing(s);
     const sub = noTracking
-      ? '<span class="prow-warn">송장번호 없음</span>' + (s.tracking_no ? ' <span class="mono">' + esc(s.tracking_no) + '</span>' : '')
-      : esc(s.tracking_no);
+      ? '<span class="prow-warn">송장번호 없음</span> <span class="mono">' + esc(shipLabel(s)) + '</span>'
+      : esc(shipLabel(s));
     return '<div class="prow ' + (activeTracking === s.tracking_no ? 'active' : '') + '" data-tracking="' + esc(s.tracking_no) + '" role="button" tabindex="0">' +
       '<div class="prow-main">' +
         '<div class="prow-line"><span class="prow-name">' + esc(s.recipient || '수하인 없음') + '</span>' +
