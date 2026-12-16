@@ -121,6 +121,8 @@ const ST = {
   aliases: [],
   shipments: [],
   items: [],
+  returns: [],            // 반품 완료 확인 대기( pending ) — 마이그레이션 005
+  returnsBusy: null,      // 처리 중인 반품 id (버튼 중복 클릭 방지)
   current: null,
   lastScan: null,
   listFilter: 'all',      // all | ready | wait | done | past
@@ -372,6 +374,7 @@ function applySnapshot(snap) {
   ST.aliases = snap.aliases || [];
   ST.shipments = snap.shipments || [];
   ST.items = snap.items || [];
+  ST.returns = snap.returns || [];
 }
 
 async function initStore() {
@@ -496,12 +499,134 @@ function renderOutbound() {
   const groups = outboundGroups();
   const splitEl = $('.out-split');
   if (splitEl) splitEl.classList.toggle('ticket-open', !!(ST.current && ST.current.shipment));
+  renderReturns();
   renderKpi(groups);
   renderListChips(groups);
   renderOutList(groups);
   renderTicket();
   renderScanMiss();
   renderScanState();
+}
+
+/* ---------------- 반품 완료 확인 대기 ----------------
+   반품 완료(RETURNED / R40)는 재고를 자동으로 올리지 않는다(파손일 수 있다).
+   서버가 analo-sync 로 감지해 큐에 쌓고, 여기서 양품(재고 +1) / 파손·폐기(재고 유지)를 고른다. */
+
+const RET_CHANNEL = { NAVER: '네이버', CAFE24: '카페24' };
+
+function canResolveReturn() {
+  return can('can_outbound') || can('can_inbound') || can('can_adjust_stock') || can('is_admin');
+}
+
+function returnProductName(row) {
+  const p = productsById().get(row.sku);
+  return (p && p.name) || row.product_name || row.sku || '';
+}
+
+function renderReturns() {
+  const panel = $('#returnPanel');
+  const rowsEl = $('#retRows');
+  const foot = $('#retFoot');
+  if (!panel || !rowsEl) return;
+  const list = (ST.returns || []).slice();
+  panel.hidden = list.length === 0;
+  if (!list.length) {
+    rowsEl.innerHTML = '';
+    if (foot) foot.innerHTML = '';
+    return;
+  }
+  const count = $('#retCount');
+  if (count) count.textContent = String(list.length);
+  const allowed = canResolveReturn();
+  rowsEl.innerHTML = list.map((r) => {
+    const id = Number(r.id);
+    const channel = RET_CHANNEL[r.platform] || (r.platform || '');
+    const cls = String(r.platform || '').toLowerCase();
+    const when = fmtDateTime(r.returned_at);
+    const qty = Number(r.qty || 1);
+    const name = esc(returnProductName(r));
+    const sku = esc(r.sku || '');
+    const buyer = esc(r.buyer_name || '');
+    const held = Number(r.auto_released_qty || 0);
+    const busy = ST.returnsBusy === id;
+    const meta = [];
+    if (buyer) meta.push('주문자 ' + buyer);
+    meta.push('수량 ' + qty + '대');
+    const heldNote = held > 0
+      ? '<span class="warn"> · 출고 미완료 ' + held + '대(폐기 선택 시 실물 −' + held + ')</span>'
+      : '';
+    const actions = allowed
+      ? '<button class="btn primary small" type="button" data-ret="' + id + '" data-act="restock"' + (busy ? ' disabled' : '') + '>양품 (재고 +1)</button>' +
+        '<button class="btn ghost small" type="button" data-ret="' + id + '" data-act="discard"' + (busy ? ' disabled' : '') + '>파손·폐기 (유지)</button>'
+      : '<span class="small dim">출고 권한이 없어 변경할 수 없습니다</span>';
+    return '<li class="ret-row">' +
+      '<div class="ret-main">' +
+        '<div class="ret-line1"><span class="ret-when">' + esc(when) + '</span>' +
+          '<span class="ret-ch ' + esc(cls) + '">' + esc(channel) + '</span></div>' +
+        '<div class="ret-item">' + name + (sku ? '<span class="mono">' + sku + '</span>' : '') + '</div>' +
+        '<div class="ret-meta">' + meta.join(' · ') + heldNote + '</div>' +
+      '</div>' +
+      '<div class="ret-actions">' + actions + '</div>' +
+    '</li>';
+  }).join('');
+  if (foot) {
+    foot.innerHTML = allowed
+      ? '양품은 실물 재고를 +1 하고 네이버·카페24에 바로 반영합니다. 파손·폐기는 재고를 올리지 않고 이 알림만 정리합니다.'
+      : '';
+  }
+}
+
+function findReturn(id) {
+  return (ST.returns || []).find((r) => String(r.id) === String(id)) || null;
+}
+
+async function resolveReturn(id, action) {
+  const row = findReturn(id);
+  if (!row || ST.returnsBusy) return;
+  const qty = Number(row.qty || 1);
+  const name = returnProductName(row);
+  const isRestock = action === 'restock';
+  const ok = await confirmModal({
+    title: isRestock ? '양품으로 재고에 넣을까요?' : '파손·폐기로 정리할까요?',
+    message: (name || row.sku || '') + ' · ' + qty + '대',
+    detail: isRestock
+      ? '실물 재고가 ' + qty + '대 늘고, 네이버·카페24 재고도 함께 올라갑니다.'
+      : '재고는 올리지 않고 이 알림만 정리합니다.' +
+        (Number(row.auto_released_qty || 0) > 0
+          ? ' 출고를 안 누른 건이라 실물에서 ' + row.auto_released_qty + '대를 빼서 가용 재고가 늘지 않게 합니다.'
+          : ''),
+    okText: isRestock ? '양품 (재고 +1)' : '파손·폐기 (유지)'
+  });
+  if (!ok) return;
+  if (!ST.store || typeof ST.store.resolveReturn !== 'function') {
+    toast('지금은 반품 처리를 할 수 없습니다(연결 확인)', 'err');
+    return;
+  }
+  ST.returnsBusy = Number(row.id);
+  renderReturns();
+  try {
+    const res = await ST.store.resolveReturn(row.id, action);
+    if (res && res.ok === false) {
+      const map = {
+        already_resolved: '이미 처리된 반품입니다. 화면을 새로고침합니다.',
+        forbidden: '반품 처리 권한이 없습니다.',
+        unknown_id: '목록에서 사라진 반품입니다. 새로고침합니다.',
+        BELOW_RESERVED: '미출고 예약보다 적어져 처리하지 못했습니다. 재고를 확인하세요.',
+        bad_action: '처리 방식을 알 수 없습니다.'
+      };
+      toast(map[res.error] || ('처리하지 못했습니다: ' + (res.error || '')), 'err', 5200);
+    } else if (isRestock) {
+      toast('양품으로 재고 +' + qty + ' 했습니다 (네이버·카페24 반영)', 'ok', 3600);
+      flashOk('반품 양품', '+' + qty + '대');
+    } else {
+      toast('파손·폐기로 정리했습니다. 재고는 그대로입니다', 'ok', 3600);
+    }
+  } catch (err) {
+    toast('반품을 처리하지 못했습니다: ' + (err && err.message ? err.message : ''), 'err', 5200);
+  } finally {
+    ST.returnsBusy = null;
+    renderReturns();
+  }
 }
 
 /* 날짜가 바뀌었으면 기준일을 옮긴다. 지난 날짜 송장은 자동으로 '이전 미출고'로 넘어간다. */
@@ -2534,6 +2659,16 @@ function bindGlobal() {
     e.preventDefault();
     loadShipment(row.dataset.ship);
   });
+  const retPanelEl = $('#returnPanel');
+  if (retPanelEl) {
+    retPanelEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-ret]');
+      if (!btn) return;
+      e.preventDefault();
+      resolveReturn(btn.dataset.ret, btn.dataset.act);
+    });
+  }
+
   $('#btnCloseDay').addEventListener('click', () => closeDay());
   $('#btnReopenDay').addEventListener('click', () => reopenDay());
 

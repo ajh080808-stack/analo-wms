@@ -112,7 +112,9 @@ export function createLocalStore() {
         products: db.products.slice(),
         aliases: db.aliases.slice(),
         shipments: db.shipments.slice(),
-        items: db.items.slice()
+        items: db.items.slice(),
+        // 반품 완료 확인 대기는 운영 DB(클라우드)에만 있다. 로컬 모드는 항상 비어 있다.
+        returns: []
       };
     },
     onChange(fn) { listeners.push(fn); return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }; },
@@ -281,6 +283,11 @@ export function createLocalStore() {
       return this.completeShipment(ship);
     },
 
+    /* 반품 확인은 운영 DB 기능이다(로컬에는 반품 대기 자체가 없다). */
+    async resolveReturn() {
+      return { ok: false, error: 'cloud_only' };
+    },
+
     async receive(sku, qty, note) {
       const product = db.products.find((p) => p.sku === sku);
       if (!product) return { ok: false, error: 'unknown_sku' };
@@ -417,7 +424,7 @@ export function createLocalStore() {
 export function createCloudStore(url, anonKey, opts) {
   const client = (opts && opts.client) || supabase.createClient(url, anonKey, { auth: { persistSession: false } });
   const listeners = [];
-  const data = { products: [], aliases: [], shipments: [], items: [] };
+  const data = { products: [], aliases: [], shipments: [], items: [], returns: [] };
   let loaded = false;
   let timer = null;
 
@@ -490,6 +497,23 @@ export function createCloudStore(url, anonKey, opts) {
     };
   }
 
+  /* 반품 완료 확인 대기 (마이그레이션 005).
+     표가 아직 없는 DB(마이그레이션 전)에서는 화면이 깨지지 않도록 빈 목록으로 둔다. */
+  async function loadReturns() {
+    const res = await client.from('return_review_queue')
+      .select('*')
+      .order('returned_at', { ascending: true })
+      .limit(200);
+    // 대기(pending)만 화면에 쓴다. 필터를 서버에 맡기지 않고 여기서 거른다(테스트 대역·구버전 호환).
+    if (!res.error) return (res.data || []).filter((r) => String(r.status || 'pending') === 'pending');
+    const code = res.error.code || '';
+    const msg = res.error.message || '';
+    if (code === 'PGRST205' || code === '42P01' || /does not exist|Could not find the table/i.test(msg)) {
+      return [];
+    }
+    throw new Error(msg || '반품 대기 목록을 읽지 못했습니다');
+  }
+
   const store = {
     mode: 'cloud',
     client: client,
@@ -499,7 +523,8 @@ export function createCloudStore(url, anonKey, opts) {
         products: data.products.slice(),
         aliases: data.aliases.slice(),
         shipments: data.shipments.slice(),
-        items: data.items.slice()
+        items: data.items.slice(),
+        returns: data.returns.slice()
       };
     },
     async refresh() {
@@ -513,6 +538,7 @@ export function createCloudStore(url, anonKey, opts) {
       data.aliases = aliases || [];
       data.shipments = shipments || [];
       data.items = items || [];
+      data.returns = await loadReturns();
       loaded = true;
     },
     onChange(fn) {
@@ -527,6 +553,7 @@ export function createCloudStore(url, anonKey, opts) {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'shipment_items' }, schedule)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, schedule)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'product_aliases' }, schedule)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'return_review_queue' }, schedule)
         .subscribe();
     },
 
@@ -649,6 +676,17 @@ export function createCloudStore(url, anonKey, opts) {
       const res = await must(client.rpc('wms_complete_shipment', { p_tracking: ship.tracking_no }), 'wms_complete_shipment');
       await store.refresh(); emit();
       return res;
+    },
+
+    /* 반품 완료 확인: 'restock'(양품 재고 +1) / 'discard'(파손·폐기 재고 유지).
+       실제 재고 계산과 채널 전파는 DB 함수 wms_resolve_return 이 한 트랜잭션으로 끝낸다. */
+    async resolveReturn(id, action) {
+      const act = String(action || '');
+      if (act !== 'restock' && act !== 'discard') return { ok: false, error: 'bad_action' };
+      const res = await must(client.rpc('wms_resolve_return', { p_id: Number(id), p_action: act }), 'wms_resolve_return');
+      await store.refresh(); emit();
+      if (res && res.ok === false) return res;
+      return res || { ok: true };
     },
 
     async receive(sku, qty, note) {

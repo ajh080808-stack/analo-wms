@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261216f" />
+<link rel="stylesheet" href="assets/styles.css?v=20261216g" />
 </head>
 <body class="auth-locked">
 
@@ -77,6 +77,16 @@
 <main class="main">
 
   <section class="view" id="view-outbound" aria-label="출고 검수">
+    <!-- 반품 완료 확인 대기: 양품(재고 +1) / 파손·폐기(재고 유지)를 직접 고른다. 0건이면 숨긴다. -->
+    <div class="ret-panel" id="returnPanel" hidden aria-label="반품 완료 확인 대기" aria-live="polite">
+      <div class="ret-head">
+        <span class="ret-title">📦 반품 완료 확인 대기 <b id="retCount">0</b>건</span>
+        <span class="ret-sub">양품이면 재고 +1, 파손·폐기면 재고를 그대로 둡니다</span>
+      </div>
+      <ul class="ret-rows" id="retRows"></ul>
+      <div class="ret-foot" id="retFoot"></div>
+    </div>
+
     <div class="kpi-row">
       <div class="kpi-set" id="outKpi">
         <button class="kpi" type="button" data-filter="ready" aria-label="검수 대기 목록">
@@ -384,12 +394,12 @@
 <div id="modalRoot"></div>
 <div id="toastWrap" class="toast-wrap" aria-live="polite"></div>
 
-<script src="assets/config.js?v=20261216f"></script>
+<script src="assets/config.js?v=20261216g"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/vendor/supabase.js"></script>
 <script src="assets/vendor/html5-qrcode.min.js"></script>
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/qrcode.min.js"></script>
-<script type="module" src="assets/app.js?v=20261216f"></script>
+<script type="module" src="assets/app.js?v=20261216g"></script>
 </body>
 </html>
