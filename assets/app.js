@@ -1,19 +1,19 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261216e';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261216e';
-import { readFile } from './lib/import.js?v=20261216e';
-import { createLabelPrinter } from './lib/labels.js?v=20261216e';
-import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing } from './lib/active.js?v=20261216e';
-import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261216e';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261216f';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261216f';
+import { readFile } from './lib/import.js?v=20261216f';
+import { createLabelPrinter } from './lib/labels.js?v=20261216f';
+import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing } from './lib/active.js?v=20261216f';
+import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261216f';
 import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
-} from './lib/stockexcel.js?v=20261216e';
+} from './lib/stockexcel.js?v=20261216f';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
-} from './lib/auth.js?v=20261216e';
+} from './lib/auth.js?v=20261216f';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -824,7 +824,10 @@ function renderTicket() {
         ? '<span class="ticket-done-note">' + esc(fmtDateTime(ship.completed_at || ship.created_at)) + ' 검수 완료 · 재고 차감됨</span>'
         : '<button class="btn small" data-act="undo"' + (ST.lastScan ? '' : ' disabled') + '>직전 스캔 취소</button>' +
           '<button class="btn small" data-act="manual">수량 직접 입력</button>' +
-          (unmapped ? '<button class="btn small" data-act="map">상품 미연결 연결 (' + unmapped + ')</button>' : '')) +
+          (unmapped ? '<button class="btn small" data-act="map">상품 미연결 연결 (' + unmapped + ')</button>' : '') +
+          (!noTrack && can('can_outbound')
+            ? '<button class="btn small primary" data-act="mcomplete" type="button">수동 출고 완료 (바코드 없이)</button>'
+            : '')) +
       '<button class="btn small ghost" data-act="clear">목록으로</button>' +
     '</div>' +
   '</div>';
@@ -1025,6 +1028,76 @@ async function finishShipment() {
     return;
   }
   flash('ok', '검수 완료', (ship.recipient || '') + ' / ' + shipLabel(ship) + ' / 재고 차감 완료', 1500);
+  sndComplete();
+  buzz([30, 40, 30]);
+  ST.current = null;
+  ST.lastScan = null;
+  await reload();
+  if (settings.autoNext) {
+    const next = nextPending();
+    if (next) { await loadShipment(next); }
+  }
+  renderOutbound();
+  setTimeout(focusScan, 60);
+}
+
+/* 수동 출고 완료 (바코드 없이)
+   바코드를 찍을 수 없는 날, 눈으로 확인한 사람이 버튼 한 번으로 출고를 끝낸다.
+   품목 수량을 필요 수량까지 채운 뒤 기존 출고 확정(wms_complete_shipment)과 같은 경로로 정산한다.
+   송장번호가 없는 주문은 대상이 아니고(버튼도 뜨지 않는다), 실제 차감은 DB 함수가 한다. */
+async function finishShipmentManual() {
+  if (!ST.current) return;
+  if (!requirePerm('can_outbound')) return;
+  const ship = ST.current.shipment;
+  if (isTrackingMissing(ship)) {
+    scanError('송장번호가 아직 없습니다', '송장번호가 등록되면 출고 확정할 수 있습니다');
+    return;
+  }
+  if (String(ship.status) === 'completed') {
+    toast('이미 출고 완료된 송장입니다', 'err', 3600);
+    return;
+  }
+  const items = ST.current.items || [];
+  const totalRequired = items.reduce((a, b) => a + Number(b.required_qty || 0), 0);
+  const unmapped = items.filter((i) => !i.sku).length;
+  const detail = '품목 ' + items.length + '건 · 총 ' + totalRequired + '개를 검수 완료로 채우고, 예약 수량과 실물 재고를 함께 정산합니다.' +
+    (unmapped ? ' 상품 미연결 품목 ' + unmapped + '건은 재고에서 빠지지 않으니 먼저 연결하는 편이 안전합니다.' : '');
+
+  const ok = await confirmModal({
+    title: '수동 출고 완료',
+    sub: (ship.recipient || '수하인 없음') + ' / ' + shipLabel(ship),
+    message: '바코드 스캔 없이 눈으로 확인 후 출고 완료 처리할까요? 실물 재고에서 차감됩니다.',
+    detail: detail,
+    okText: '출고 완료'
+  });
+  if (!ok) return;
+
+  let res = null;
+  try {
+    res = await ST.store.completeShipmentManual(ship);
+  } catch (err) {
+    scanError('출고 확정 실패', err && err.message ? err.message : '잠시 후 다시 시도하세요');
+    await reload();
+    renderOutbound();
+    return;
+  }
+  if (!res || !res.ok) {
+    if (res && res.error === 'already_completed') {
+      scanError('이미 출고 완료', '다른 기기에서 먼저 확정된 송장입니다');
+      await reload(); ST.current = null; renderOutbound();
+      return;
+    }
+    if (res && res.error === 'tracking_missing') {
+      scanError('송장번호가 아직 없습니다', '송장번호가 등록되면 출고 확정할 수 있습니다');
+      return;
+    }
+    scanError('출고 확정 실패', rpcErrorText(res));
+    await reload();
+    renderOutbound();
+    return;
+  }
+
+  flash('ok', '수동 출고 완료', (ship.recipient || '') + ' / ' + shipLabel(ship) + ' / 재고 차감 완료', 1600);
   sndComplete();
   buzz([30, 40, 30]);
   ST.current = null;
@@ -2498,6 +2571,7 @@ function bindGlobal() {
       const target = ST.current.items.find((i) => !i.sku);
       if (target) mapItemSku(target);
     }
+    else if (act === 'mcomplete') finishShipmentManual();
     else if (act === 'goto-settings') setView('settings');
     else if (act === 'retry-store') { initStore(); }
     else if (act === 'clear') {

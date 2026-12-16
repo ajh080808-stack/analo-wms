@@ -265,6 +265,22 @@ export function createLocalStore() {
       return { ok: true, tracking_no: tracking };
     },
 
+    /* 수동 출고 완료 (바코드 없이)
+       바코드를 찍을 수 없는 날, 눈으로 확인한 사람이 버튼 한 번으로 끝낼 수 있게 한다.
+       품목 수량을 필요 수량까지 채운 뒤 기존 출고 확정과 같은 경로로 상태·재고를 정산한다. */
+    async completeShipmentManual(target) {
+      const ship = resolveShipment(db.shipments, target);
+      if (!ship) return { ok: false, error: 'unknown_tracking' };
+      if (ship.tracking_no == null || ship.tracking_no === '') return { ok: false, error: 'tracking_missing' };
+      if (ship.status === 'completed') return { ok: false, error: 'already_completed' };
+      db.items.forEach((i) => {
+        if (!itemBelongsToShipment(i, ship)) return;
+        if (i.scanned_qty < i.required_qty) i.scanned_qty = i.required_qty;
+      });
+      save(); emit();
+      return this.completeShipment(ship);
+    },
+
     async receive(sku, qty, note) {
       const product = db.products.find((p) => p.sku === sku);
       if (!product) return { ok: false, error: 'unknown_sku' };
@@ -604,6 +620,32 @@ export function createCloudStore(url, anonKey, opts) {
       const ship = resolveShipment(data.shipments, target);
       if (!ship) return { ok: false, error: 'unknown_tracking' };
       if (ship.tracking_no == null || ship.tracking_no === '') return { ok: false, error: 'tracking_missing' };
+      const res = await must(client.rpc('wms_complete_shipment', { p_tracking: ship.tracking_no }), 'wms_complete_shipment');
+      await store.refresh(); emit();
+      return res;
+    },
+
+    /* 수동 출고 완료 (바코드 없이)
+       스캔한 품목이 없어도 된다. 아직 덜 채워진 품목 수량을 필요 수량까지 채운 뒤
+       기존 wms_complete_shipment 한 번으로 예약 해제와 실물 재고 차감, 채널 재고 푸시까지 끝낸다.
+       송장번호가 없는(미등록) 주문은 RPC 가 찾지 못하므로 호출하지 않는다. */
+    async completeShipmentManual(target) {
+      const ship = resolveShipment(data.shipments, target);
+      if (!ship) return { ok: false, error: 'unknown_tracking' };
+      if (ship.tracking_no == null || ship.tracking_no === '') return { ok: false, error: 'tracking_missing' };
+      if (String(ship.status) === 'completed') return { ok: false, error: 'already_completed' };
+
+      const items = data.items.filter((i) => itemBelongsToShipment(i, ship));
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const required = Number(it.required_qty || 0);
+        if (Number(it.scanned_qty || 0) >= required) continue;
+        const saved = await must(client.rpc('wms_set_item_qty', {
+          p_tracking: ship.tracking_no, p_item_id: Number(it.id), p_qty: required
+        }), 'wms_set_item_qty');
+        if (saved && saved.ok === false) return saved;
+      }
+
       const res = await must(client.rpc('wms_complete_shipment', { p_tracking: ship.tracking_no }), 'wms_complete_shipment');
       await store.refresh(); emit();
       return res;
