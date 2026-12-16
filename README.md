@@ -66,7 +66,9 @@ analo(ANALO)의 바코드 입출고 및 오배송 방지 검수 시스템. 로�
 - 수량이 음수이거나 숫자가 아니거나, 같은 SKU 가 다른 수량으로 두 번 나오면 그 파일은 반영하지 않습니다. 없는 SKU 행은 경고만 하고 건너뜁니다.
 - 반영은 DB 함수 `wms_excel_apply_stock` 한 트랜잭션에서 끝납니다. `products.stock` 과 `inventory_balances.physical_qty` 를 함께 맞추고 `inventory_logs`(ADJUST)·`sync_logs`(ADJUST_EXCEL)에 이력을 남깁니다. 재고 수정 권한(`can_adjust_stock`)이 없으면 화면 버튼도, DB 함수도 막습니다.
 - 적용하려면 `supabase/migrations/003_stock_excel_apply.sql` 이 DB에 있어야 합니다(이미 적용됨). 없으면 예전 RPC(`wms_sync_adjust_physical` → `wms_adjust`)로 한 건씩 반영하고, 그 경우 중간에 실패하면 몇 건이 반영됐는지 알려 줍니다.
-- 기존 단건 RPC(`wms_adjust`, `wms_receive`, `wms_complete_shipment`)도 `supabase/migrations/004_wms_rpc_balance_sync.sql`(적용됨)로 같은 규칙이 들어가 있습니다. `products.stock` 을 바꿀 때 `inventory_balances.physical_qty` 도 한 트랜잭션에서 맞추고 `wms_sync_enqueue_targets` 로 채널 재고 푸시를 예약합니다(실사 검증 `is_audited=true` 전에는 나가지 않음). 새 프로젝트에서는 `schema.sql` → `002` → `003` → `004` 순서로 실행하세요.
+- 기존 단건 RPC(`wms_adjust`, `wms_receive`, `wms_complete_shipment`)도 `supabase/migrations/004_wms_rpc_balance_sync.sql`(적용됨)로 같은 규칙이 들어가 있습니다. `products.stock` 을 바꿀 때 `inventory_balances.physical_qty` 도 한 트랜잭션에서 맞추고 `wms_sync_enqueue_targets` 로 채널 재고 푸시를 예약합니다(실사 검증 `is_audited=true` 전에는 나가지 않음). 새 프로젝트에서는 `schema.sql` → `002` → `003` → `004` → `005` → `006` 순서로 실행하세요.
+- **화면의 현재고·총 재고·엑셀 현재고는 판매 가능 재고(가용 = 실물 − 예약)** 입니다(`supabase/migrations/006_products_stock_mirror_available.sql`, 적용됨). 결제된 주문이 들어오면 바코드 출고를 누르지 않아도 총 재고가 즉시 줄고, 출고 완료 때는 실물과 예약이 함께 빠져 이중 차감되지 않으며, 발송 전 취소나 반품 양품 처리에는 다시 늘어납니다. 반품 확인 대기 중에는 늘지 않습니다.
+- 엑셀의 현재고와 조정의 목표 수량도 **가용 재고 기준**입니다. 예약이 있는 SKU 에 `N` 을 넣으면 `physical_qty = N + reserved_qty` 로 저장해 예약을 보존하고, 현재고를 그대로 다시 올려도 숫자가 바뀌지 않습니다.
 
 ## 명세 형식
 
@@ -145,7 +147,7 @@ node test/stock-order-test.mjs           # 재고 정렬 순서·이름 형식·
 node test/parse-test.mjs '경로/출력완료 (N)건.xlsx'   # 명세 파서(엑셀 파일 필요)
 ```
 
-DB 마이그레이션은 `supabase/migrations/` 순서대로 적용합니다(`005_return_review_queue.sql` = 반품 확인 대기 표·RPC).
+DB 마이그레이션은 `supabase/migrations/` 순서대로 적용합니다(`005_return_review_queue.sql` = 반품 확인 대기 표·RPC, `006_products_stock_mirror_available.sql` = `products.stock` 가용 재고 미러링).
 서버(`analo-sync`)가 이 표에 반품 완료를 적재하고, 이 화면이 `wms_resolve_return` 으로 처리합니다.
 
 ## 파일 구성
@@ -167,6 +169,7 @@ supabase/migrations/002_auth_rbac.sql   로그인·권한·RLS 마이그레이�
 supabase/migrations/003_stock_excel_apply.sql   엑셀 일괄 재고 수정 함수
 supabase/migrations/004_wms_rpc_balance_sync.sql   단건 RPC 3종의 inventory_balances 동기화
 supabase/migrations/005_return_review_queue.sql     반품 완료 확인 대기 표·RPC(양품/폐기)
+supabase/migrations/006_products_stock_mirror_available.sql  products.stock = 가용 재고(실물-예약) 미러링
 ```
 
 ## 스캔 입력이 한글일 때
