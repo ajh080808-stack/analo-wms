@@ -117,8 +117,9 @@ export function parseItemName(raw) {
   };
 }
 
+/* 표시 이름은 '기종 → 색상 → 용량' 순서 (예: 아이폰 6S 스페이스 그레이 64GB) */
 export function displayName(model, storage, color) {
-  return '아이폰 ' + model + ' ' + storage + ' ' + (color ? color.label : '');
+  return '아이폰 ' + model + (color ? ' ' + color.label : '') + ' ' + storage;
 }
 
 export function suggestSku(model, storage, color) {

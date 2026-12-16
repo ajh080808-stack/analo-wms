@@ -5,90 +5,23 @@
      실제 반영은 화면에서 미리보기를 확인하고 '적용'을 눌렀을 때 저장소(RPC)가 한다. */
 
 import { detectModel, detectStorage, norm } from './parse.js';
+import {
+  COLOR_LABELS, detectColorCode, parseSkuParts, productParts,
+  formatProductName, compareStockOrder
+} from './stockname.js';
 
-/* 색상 코드 → 화면·엑셀에 쓰는 이름 */
-export const COLOR_LABELS = {
-  SV: '실버',
-  SG: '스페이스 그레이',
-  GD: '골드',
-  RG: '로즈 골드',
-  JB: '제트블랙',
-  MB: '매트블랙',
-  RD: '레드',
-  BK: '블랙',
-  WH: '화이트',
-  BL: '블루',
-  GR: '그린',
-  PP: '퍼플',
-  PK: '핑크',
-  YL: '옐로',
-  GY: '그레이',
-  MN: '미드나잇',
-  SL: '스타라이트'
-};
-
-/* 색상 이름 → 코드. '제트블랙/매트블랙'을 '블랙'보다 먼저 본다. */
-const COLOR_PATTERNS = [
-  { code: 'SG', pats: ['스페이스그레이', '스페이스 그레이', 'spacegray', 'space grey', 'space gray'] },
-  { code: 'RG', pats: ['로즈골드', '로즈 골드', 'rosegold', 'rose gold'] },
-  { code: 'JB', pats: ['제트블랙', '제트 블랙', 'jetblack', 'jet black'] },
-  { code: 'MB', pats: ['매트블랙', '매트 블랙', 'matteblack', 'matte black'] },
-  { code: 'SV', pats: ['실버', 'silver'] },
-  { code: 'GD', pats: ['골드', 'gold'] },
-  { code: 'RD', pats: ['레드', 'red'] },
-  { code: 'BK', pats: ['블랙', 'black'] },
-  { code: 'WH', pats: ['화이트', 'white'] },
-  { code: 'BL', pats: ['블루', 'blue'] },
-  { code: 'GR', pats: ['그린', 'green'] },
-  { code: 'PP', pats: ['퍼플', 'purple'] },
-  { code: 'PK', pats: ['핑크', 'pink'] },
-  { code: 'YL', pats: ['옐로', 'yellow'] },
-  { code: 'MN', pats: ['미드나잇', 'midnight'] },
-  { code: 'SL', pats: ['스타라이트', 'starlight'] }
-];
-
-export function detectColorCode(text) {
-  const s = String(text == null ? '' : text).toLowerCase().replace(/\s+/g, ' ').trim();
-  if (!s) return null;
-  for (const group of COLOR_PATTERNS) {
-    for (const pat of group.pats) {
-      if (s.indexOf(pat) !== -1) return group.code;
-    }
-  }
-  return null;
-}
-
-/* SKU(IP-6S-64-SV) → { model:'6S', capacity:'64GB', color:'SV' }. 규칙이 다르면 null. */
-export function parseSkuParts(sku) {
-  const parts = String(sku == null ? '' : sku).trim().toUpperCase().split('-');
-  if (parts.length !== 4 || parts[0] !== 'IP') return null;
-  const capacity = parts[2];
-  if (!/^\d{2,3}$/.test(capacity)) return null;
-  const color = parts[3];
-  if (!COLOR_LABELS[color]) return null;
-  return { model: parts[1], capacity: capacity + 'GB', color: color };
-}
-
-/* 상품 한 줄 → 엑셀에 쓸 기종/용량/색상 (SKU 규칙 우선, 안 되면 상품명에서) */
-export function productParts(product) {
-  const fromSku = parseSkuParts(product && product.sku);
-  if (fromSku) return fromSku;
-  const name = (product && product.name) || '';
-  return {
-    model: detectModel(name) || '',
-    capacity: detectStorage(name) || '',
-    color: detectColorCode(name) || ''
-  };
-}
+export { COLOR_LABELS, detectColorCode, parseSkuParts, productParts };
 
 export const STOCK_COLUMNS = ['SKU', '기종', '용량', '색상', '상품명', '현재고'];
 
-/* 내보내기: 열 순서가 고정된 2차원 배열(헤더 포함) */
+/* 내보내기: 열 순서가 고정된 2차원 배열(헤더 포함).
+   행 순서는 화면과 같은 규칙(기종 → 색상 → 용량)으로 정렬하고,
+   상품명도 화면과 같은 '기종 색상 용량' 형식으로 쓴다. */
 export function buildStockAoa(products) {
   const rows = [STOCK_COLUMNS.slice()];
   (products || [])
     .slice()
-    .sort((a, b) => String(a.sku).localeCompare(String(b.sku)))
+    .sort(compareStockOrder)
     .forEach((p) => {
       const parts = productParts(p);
       rows.push([
@@ -96,7 +29,7 @@ export function buildStockAoa(products) {
         parts.model,
         parts.capacity,
         COLOR_LABELS[parts.color] || parts.color || '',
-        p.name || '',
+        formatProductName(p) || p.name || '',
         Number(p.stock || 0)
       ]);
     });

@@ -1,0 +1,342 @@
+[
+ {
+  "sku": "IP-5S-16-GD",
+  "name": "아이폰 5S 16GB 골드"
+ },
+ {
+  "sku": "IP-5S-16-SG",
+  "name": "아이폰 5S 16GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-5S-16-SV",
+  "name": "아이폰 5S 16GB 실버"
+ },
+ {
+  "sku": "IP-5S-32-GD",
+  "name": "아이폰 5S 32GB 골드"
+ },
+ {
+  "sku": "IP-5S-32-SG",
+  "name": "아이폰 5S 32GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-5S-32-SV",
+  "name": "아이폰 5S 32GB 실버"
+ },
+ {
+  "sku": "IP-5S-64-GD",
+  "name": "아이폰 5S 64GB 골드"
+ },
+ {
+  "sku": "IP-5S-64-SG",
+  "name": "아이폰 5S 64GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-5S-64-SV",
+  "name": "아이폰 5S 64GB 실버"
+ },
+ {
+  "sku": "IP-6-16-GD",
+  "name": "아이폰 6 16GB 골드"
+ },
+ {
+  "sku": "IP-6-16-SG",
+  "name": "아이폰 6 16GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-6-16-SV",
+  "name": "아이폰 6 16GB 실버"
+ },
+ {
+  "sku": "IP-6-32-GD",
+  "name": "아이폰 6 32GB 골드"
+ },
+ {
+  "sku": "IP-6-32-SG",
+  "name": "아이폰 6 32GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-6-32-SV",
+  "name": "아이폰 6 32GB 실버"
+ },
+ {
+  "sku": "IP-6-64-GD",
+  "name": "아이폰 6 64GB 골드"
+ },
+ {
+  "sku": "IP-6-64-SG",
+  "name": "아이폰 6 64GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-6-64-SV",
+  "name": "아이폰 6 64GB 실버"
+ },
+ {
+  "sku": "IP-6S-128-GD",
+  "name": "아이폰 6S 128GB 골드"
+ },
+ {
+  "sku": "IP-6S-128-RG",
+  "name": "아이폰 6S 128GB 로즈 골드"
+ },
+ {
+  "sku": "IP-6S-128-SG",
+  "name": "아이폰 6S 128GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-6S-128-SV",
+  "name": "아이폰 6S 128GB 실버"
+ },
+ {
+  "sku": "IP-6S-16-GD",
+  "name": "아이폰 6S 16GB 골드"
+ },
+ {
+  "sku": "IP-6S-16-RG",
+  "name": "아이폰 6S 16GB 로즈 골드"
+ },
+ {
+  "sku": "IP-6S-16-SG",
+  "name": "아이폰 6S 16GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-6S-16-SV",
+  "name": "아이폰 6S 16GB 실버"
+ },
+ {
+  "sku": "IP-6S-32-GD",
+  "name": "아이폰 6S 32GB 골드"
+ },
+ {
+  "sku": "IP-6S-32-RG",
+  "name": "아이폰 6S 32GB 로즈 골드"
+ },
+ {
+  "sku": "IP-6S-32-SG",
+  "name": "아이폰 6S 32GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-6S-32-SV",
+  "name": "아이폰 6S 32GB 실버"
+ },
+ {
+  "sku": "IP-6S-64-GD",
+  "name": "아이폰 6S 64GB 골드"
+ },
+ {
+  "sku": "IP-6S-64-RG",
+  "name": "아이폰 6S 64GB 로즈 골드"
+ },
+ {
+  "sku": "IP-6S-64-SG",
+  "name": "아이폰 6S 64GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-6S-64-SV",
+  "name": "아이폰 6S 64GB 실버"
+ },
+ {
+  "sku": "IP-7-128-GD",
+  "name": "아이폰 7 128GB 골드"
+ },
+ {
+  "sku": "IP-7-128-JB",
+  "name": "아이폰 7 128GB 제트블랙"
+ },
+ {
+  "sku": "IP-7-128-MB",
+  "name": "아이폰 7 128GB 매트블랙"
+ },
+ {
+  "sku": "IP-7-128-RD",
+  "name": "아이폰 7 128GB 레드"
+ },
+ {
+  "sku": "IP-7-128-RG",
+  "name": "아이폰 7 128GB 로즈 골드"
+ },
+ {
+  "sku": "IP-7-128-SV",
+  "name": "아이폰 7 128GB 실버"
+ },
+ {
+  "sku": "IP-7-256-GD",
+  "name": "아이폰 7 256GB 골드"
+ },
+ {
+  "sku": "IP-7-256-JB",
+  "name": "아이폰 7 256GB 제트블랙"
+ },
+ {
+  "sku": "IP-7-256-MB",
+  "name": "아이폰 7 256GB 매트블랙"
+ },
+ {
+  "sku": "IP-7-256-RD",
+  "name": "아이폰 7 256GB 레드"
+ },
+ {
+  "sku": "IP-7-256-RG",
+  "name": "아이폰 7 256GB 로즈 골드"
+ },
+ {
+  "sku": "IP-7-256-SV",
+  "name": "아이폰 7 256GB 실버"
+ },
+ {
+  "sku": "IP-7-32-GD",
+  "name": "아이폰 7 32GB 골드"
+ },
+ {
+  "sku": "IP-7-32-JB",
+  "name": "아이폰 7 32GB 제트블랙"
+ },
+ {
+  "sku": "IP-7-32-MB",
+  "name": "아이폰 7 32GB 매트블랙"
+ },
+ {
+  "sku": "IP-7-32-RD",
+  "name": "아이폰 7 32GB 레드"
+ },
+ {
+  "sku": "IP-7-32-RG",
+  "name": "아이폰 7 32GB 로즈 골드"
+ },
+ {
+  "sku": "IP-7-32-SV",
+  "name": "아이폰 7 32GB 실버"
+ },
+ {
+  "sku": "IP-8-256-GD",
+  "name": "아이폰 8 256GB 골드"
+ },
+ {
+  "sku": "IP-8-256-RD",
+  "name": "아이폰 8 256GB 레드"
+ },
+ {
+  "sku": "IP-8-256-SG",
+  "name": "아이폰 8 256GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-8-256-SV",
+  "name": "아이폰 8 256GB 실버"
+ },
+ {
+  "sku": "IP-8-64-GD",
+  "name": "아이폰 8 64GB 골드"
+ },
+ {
+  "sku": "IP-8-64-RD",
+  "name": "아이폰 8 64GB 레드"
+ },
+ {
+  "sku": "IP-8-64-SG",
+  "name": "아이폰 8 64GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-8-64-SV",
+  "name": "아이폰 8 64GB 실버"
+ },
+ {
+  "sku": "IP-SE-128-GD",
+  "name": "아이폰 SE 128GB 골드"
+ },
+ {
+  "sku": "IP-SE-128-RG",
+  "name": "아이폰 SE 128GB 로즈 골드"
+ },
+ {
+  "sku": "IP-SE-128-SG",
+  "name": "아이폰 SE 128GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-SE-128-SV",
+  "name": "아이폰 SE 128GB 실버"
+ },
+ {
+  "sku": "IP-SE-16-GD",
+  "name": "아이폰 SE 16GB 골드"
+ },
+ {
+  "sku": "IP-SE-16-RG",
+  "name": "아이폰 SE 16GB 로즈 골드"
+ },
+ {
+  "sku": "IP-SE-16-SG",
+  "name": "아이폰 SE 16GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-SE-16-SV",
+  "name": "아이폰 SE 16GB 실버"
+ },
+ {
+  "sku": "IP-SE-32-GD",
+  "name": "아이폰 SE 32GB 골드"
+ },
+ {
+  "sku": "IP-SE-32-RG",
+  "name": "아이폰 SE 32GB 로즈 골드"
+ },
+ {
+  "sku": "IP-SE-32-SG",
+  "name": "아이폰 SE 32GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-SE-32-SV",
+  "name": "아이폰 SE 32GB 실버"
+ },
+ {
+  "sku": "IP-SE-64-GD",
+  "name": "아이폰 SE 64GB 골드"
+ },
+ {
+  "sku": "IP-SE-64-RG",
+  "name": "아이폰 SE 64GB 로즈 골드"
+ },
+ {
+  "sku": "IP-SE-64-SG",
+  "name": "아이폰 SE 64GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-SE-64-SV",
+  "name": "아이폰 SE 64GB 실버"
+ },
+ {
+  "sku": "IP-XS-256-GD",
+  "name": "아이폰 XS 256GB 골드"
+ },
+ {
+  "sku": "IP-XS-256-SG",
+  "name": "아이폰 XS 256GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-XS-256-SV",
+  "name": "아이폰 XS 256GB 실버"
+ },
+ {
+  "sku": "IP-XS-512-GD",
+  "name": "아이폰 XS 512GB 골드"
+ },
+ {
+  "sku": "IP-XS-512-SG",
+  "name": "아이폰 XS 512GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-XS-512-SV",
+  "name": "아이폰 XS 512GB 실버"
+ },
+ {
+  "sku": "IP-XS-64-GD",
+  "name": "아이폰 XS 64GB 골드"
+ },
+ {
+  "sku": "IP-XS-64-SG",
+  "name": "아이폰 XS 64GB 스페이스 그레이"
+ },
+ {
+  "sku": "IP-XS-64-SV",
+  "name": "아이폰 XS 64GB 실버"
+ }
+]

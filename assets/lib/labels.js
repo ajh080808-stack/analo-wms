@@ -3,6 +3,8 @@
    인쇄는 window.print() 한 번으로 끝나고, @media print 에서 라벨 외 화면은 모두 숨긴다.
    아이라벨 CL923(18 × 12mm, 230칸)처럼 칸 위치가 정해진 라벨지는 exact 규격으로 찍는다. */
 
+import { formatProductName } from './stockname.js?v=20261216i';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PX_PER_MM = 96 / 25.4;
 const MAX_LABELS = 800;
@@ -688,7 +690,7 @@ export function createLabelPrinter(deps) {
     state = readSet();
     if (!PRESETS.some((p) => p.id === state.preset)) state.preset = DEFAULT_SET.preset;
     if (opt && opt.format) state.format = opt.format;
-    rows = list.map((p) => ({ sku: p.sku, name: p.name || '', stock: Math.max(0, Math.floor(num(p.stock, 0))), qty: 1 }));
+    rows = list.map((p) => ({ sku: p.sku, name: formatProductName(p) || '', stock: Math.max(0, Math.floor(num(p.stock, 0))), qty: 1 }));
     build();
     syncSeg();
     root.querySelector('#lvList').innerHTML = listHtml();

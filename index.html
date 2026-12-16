@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261216h" />
+<link rel="stylesheet" href="assets/styles.css?v=20261216i" />
 </head>
 <body class="auth-locked">
 
@@ -214,6 +214,7 @@
           <input id="stockSearch" class="input" type="search" placeholder="SKU, 상품명, 별칭 검색" aria-label="재고 검색" />
         </div>
         <select id="stockSort" class="select" aria-label="정렬">
+          <option value="stockOrder" selected>기종 색상 용량 순</option>
           <option value="sku">SKU 순</option>
           <option value="stock">재고 적은 순</option>
           <option value="name">상품명 순</option>
@@ -394,12 +395,12 @@
 <div id="modalRoot"></div>
 <div id="toastWrap" class="toast-wrap" aria-live="polite"></div>
 
-<script src="assets/config.js?v=20261216h"></script>
+<script src="assets/config.js?v=20261216i"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/vendor/supabase.js"></script>
 <script src="assets/vendor/html5-qrcode.min.js"></script>
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/qrcode.min.js"></script>
-<script type="module" src="assets/app.js?v=20261216h"></script>
+<script type="module" src="assets/app.js?v=20261216i"></script>
 </body>
 </html>

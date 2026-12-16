@@ -1,19 +1,20 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261216h';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261216h';
-import { readFile } from './lib/import.js?v=20261216h';
-import { createLabelPrinter } from './lib/labels.js?v=20261216h';
-import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing } from './lib/active.js?v=20261216h';
-import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261216h';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261216i';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261216i';
+import { readFile } from './lib/import.js?v=20261216i';
+import { createLabelPrinter } from './lib/labels.js?v=20261216i';
+import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing } from './lib/active.js?v=20261216i';
+import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261216i';
 import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
-} from './lib/stockexcel.js?v=20261216h';
+} from './lib/stockexcel.js?v=20261216i';
+import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261216i';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
-} from './lib/auth.js?v=20261216h';
+} from './lib/auth.js?v=20261216i';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -132,7 +133,7 @@ const ST = {
   day: kstDateKey(),       // 출고 목록 기준일 (한국 시간)
   batch: '',
   stockSearch: '',
-  stockSort: 'sku',
+  stockSort: 'stockOrder',
   stockRows: [],
   picked: new Set(),
   expandedSku: null,
@@ -520,7 +521,7 @@ function canResolveReturn() {
 
 function returnProductName(row) {
   const p = productsById().get(row.sku);
-  return (p && p.name) || row.product_name || row.sku || '';
+  return formatProductName((p && p.name) || row.product_name || row.sku || '');
 }
 
 function renderReturns() {
@@ -763,7 +764,11 @@ function listRowHtml(s, group, active, prodMap) {
   (s.tags || []).slice(0, 2).forEach((t) => tags.push('<span class="badge tag">' + esc(t) + '</span>'));
   const map = prodMap || productsById();
   const summary = items.length
-    ? items.map((i) => (i.sku ? (map.get(i.sku) || {}).name || i.clean_item_name : i.clean_item_name || i.raw_item_name)).join(' / ')
+    ? items.map((i) => {
+      if (!i.sku) return i.clean_item_name || i.raw_item_name;
+      const hit = map.get(i.sku);
+      return formatProductName((hit && hit.name) || i.clean_item_name || '');
+    }).join(' / ')
     : '품목 없음';
   return '<div class="olrow ' + group + (active === shipmentKey(s) ? ' active' : '') + '" data-ship="' + esc(shipmentKey(s)) + '"' +
       ' role="button" tabindex="0" aria-label="' + esc((s.recipient || '수하인 없음') + ' ' + shipLabel(s)) + '">' +
@@ -901,7 +906,7 @@ function renderTicket() {
   const doneShip = String(ship.status) === 'completed';
   const titleOf = (it) => {
     const product = it.sku ? prodMap.get(it.sku) : null;
-    return product ? product.name : (it.clean_item_name || it.raw_item_name);
+    return product ? formatProductName(product.name) : (it.clean_item_name || it.raw_item_name);
   };
 
   const rows = items.map((it, idx) => {
@@ -1082,7 +1087,7 @@ async function handleScan(raw) {
   }
 
   if (!ST.current) {
-    scanError('먼저 송장을 스캔하세요', product.name + ' / ' + product.sku);
+    scanError('먼저 송장을 스캔하세요', formatProductName(product.name) + ' / ' + product.sku);
     return;
   }
 
@@ -1096,12 +1101,12 @@ async function handleScan(raw) {
   const matching = items.filter((i) => i.sku === product.sku);
   if (!matching.length) {
     const expected = items.slice(0, 3).map((i) => i.clean_item_name).join(', ');
-    scanError('이 송장에 없는 상품', product.name + ' (' + product.sku + ')' + (expected ? ' / 이 송장 품목: ' + expected : ''));
+    scanError('이 송장에 없는 상품', formatProductName(product.name) + ' (' + product.sku + ')' + (expected ? ' / 이 송장 품목: ' + expected : ''));
     return;
   }
   const target = matching.find((i) => i.scanned_qty < i.required_qty);
   if (!target) {
-    scanError('수량 초과', product.name + ' / 필요 ' + matching.reduce((a, b) => a + b.required_qty, 0) + '개를 모두 스캔했습니다');
+    scanError('수량 초과', formatProductName(product.name) + ' / 필요 ' + matching.reduce((a, b) => a + b.required_qty, 0) + '개를 모두 스캔했습니다');
     return;
   }
 
@@ -1109,7 +1114,7 @@ async function handleScan(raw) {
   const res = await ST.store.scanItem(ST.current.shipment, target.id);
   if (!res || !res.ok) {
     if (res && res.error === 'already_completed') { scanError('이미 출고 완료', '다른 기기에서 먼저 확정된 송장입니다'); await reload(); renderOutbound(); return; }
-    if (res && res.error === 'over_qty') { scanError('수량 초과', product.name); return; }
+    if (res && res.error === 'over_qty') { scanError('수량 초과', formatProductName(product.name)); return; }
     if (res && res.error === 'tracking_missing') { scanError('송장번호가 아직 없습니다', '송장번호가 등록되면 이 주문을 스캔 검수할 수 있습니다'); return; }
     scanError('스캔을 저장하지 못했습니다', rpcErrorText(res));
     return;
@@ -1128,7 +1133,7 @@ async function handleScan(raw) {
   if (res.completed) {
     await finishShipment();
   } else {
-    flashOk('통과', product.name + '  ' + item.scanned_qty + '/' + item.required_qty);
+    flashOk('통과', formatProductName(product.name) + '  ' + item.scanned_qty + '/' + item.required_qty);
   }
 }
 
@@ -1632,7 +1637,7 @@ function pickProduct(group) {
         aliasesOf(p.sku).some((a) => norm(a.alias_name).indexOf(q) !== -1)).slice(0, 100);
       listEl.innerHTML = rows.length ? rows.map((p) =>
         '<div class="pick-item ' + (selected === p.sku ? 'active' : '') + '" data-sku="' + esc(p.sku) + '">' +
-          '<div><div class="pi-name">' + esc(p.name) + '</div><div class="pi-sku">' + esc(p.sku) + '</div></div>' +
+          '<div><div class="pi-name">' + esc(formatProductName(p)) + '</div><div class="pi-sku">' + esc(p.sku) + '</div></div>' +
           '<div class="pi-stock">재고 ' + p.stock + '</div>' +
         '</div>').join('') : '<div class="empty-line">상품이 없습니다. 새 상품 만들기로 전환하세요.</div>';
     }
@@ -1700,7 +1705,7 @@ async function handleInScan(raw) {
   const res = await ST.store.receive(resolved.product.sku, qty, '스캔 입고');
   if (!res || !res.ok) { flashErr('입고 실패', rpcErrorText(res)); return; }
   applySnapshot(ST.store.snapshot());
-  flashOk('입고', resolved.product.name + ' +' + qty + ' / 현재고 ' + res.stock +
+  flashOk('입고', formatProductName(resolved.product.name) + ' +' + qty + ' / 현재고 ' + res.stock +
     (resolved.decoded ? ' / ' + resolved.original + ' → ' + resolved.code : ''));
   renderLastIn(resolved.product, null, qty, res.stock);
   renderInbound();
@@ -1718,7 +1723,7 @@ function renderLastIn(product, badCode, qty, stock) {
   }
   if (!product) { el.innerHTML = ''; return; }
   el.innerHTML = '<div class="last-card">' +
-    '<div><div class="last-name">' + esc(product.name) + '</div>' +
+    '<div><div class="last-name">' + esc(formatProductName(product.name)) + '</div>' +
     '<div class="last-meta">' + esc(product.sku) + ' / +' + qty + ' / ' + fmtTime(new Date().toISOString()) + '</div></div>' +
     '<div class="last-stock">현재고 ' + (stock != null ? stock : product.stock) + '</div>' +
   '</div>';
@@ -1729,7 +1734,7 @@ function renderInbound() {
   if (!sel) return;
   const current = sel.value;
   sel.innerHTML = '<option value="">상품 선택</option>' + ST.products.slice().sort((a, b) => a.sku.localeCompare(b.sku)).map((p) =>
-    '<option value="' + esc(p.sku) + '">' + esc(p.sku) + ' / ' + esc(p.name) + ' (재고 ' + p.stock + ')</option>'
+    '<option value="' + esc(p.sku) + '">' + esc(p.sku) + ' / ' + esc(formatProductName(p.name)) + ' (재고 ' + p.stock + ')</option>'
   ).join('');
   if (current) sel.value = current;
   renderRecentIn();
@@ -1740,7 +1745,7 @@ function renderRecentIn() {
   if (!el) return;
   if (!ST.recentIn.length) { el.innerHTML = '<div class="empty-line">입고 기록이 없습니다</div>'; return; }
   el.innerHTML = ST.recentIn.map((l) =>
-    '<div class="recent-row"><div><div class="rr-name">' + esc(l.product_name || l.sku) + '</div>' +
+    '<div class="recent-row"><div><div class="rr-name">' + esc(formatProductName(l.product_name || l.sku)) + '</div>' +
     '<div class="rr-meta">' + esc(l.sku || '') + ' / ' + fmtDateTime(l.created_at) + (l.note ? ' / ' + esc(l.note) : '') + '</div></div>' +
     '<div class="rr-qty">+' + l.qty_change + '</div></div>'
   ).join('');
@@ -1768,7 +1773,7 @@ async function bulkReceive() {
   $('#bulkQty').value = '1';
   $('#bulkNote').value = '';
   toast('입고 완료 / 현재고 ' + res.stock, 'ok');
-  flashOk('입고', (res.product ? res.product.name : sku) + ' +' + qty);
+  flashOk('입고', formatProductName(res.product ? res.product.name : sku) + ' +' + qty);
   renderInbound();
   await loadRecentIn();
 }
@@ -1781,12 +1786,14 @@ function renderStock() {
   const q = norm(ST.stockSearch);
   let rows = ST.products.filter((p) => {
     if (!q) return true;
-    if (norm(p.sku).indexOf(q) !== -1 || norm(p.name).indexOf(q) !== -1) return true;
+    if (norm(p.sku).indexOf(q) !== -1 || norm(p.name).indexOf(q) !== -1 || norm(formatProductName(p)).indexOf(q) !== -1) return true;
     return aliasesOf(p.sku).some((a) => norm(a.alias_name).indexOf(q) !== -1);
   });
-  if (ST.stockSort === 'stock') rows.sort((a, b) => a.stock - b.stock || a.sku.localeCompare(b.sku));
-  else if (ST.stockSort === 'name') rows.sort((a, b) => a.name.localeCompare(b.name));
-  else rows.sort((a, b) => a.sku.localeCompare(b.sku));
+  /* 기본은 기종 → 색상 → 용량 순서(재고 엑셀 내보내기와 같은 규칙) */
+  if (ST.stockSort === 'stock') rows.sort((a, b) => a.stock - b.stock || compareStockOrder(a, b));
+  else if (ST.stockSort === 'name') rows.sort((a, b) => formatProductName(a).localeCompare(formatProductName(b), 'ko', { numeric: true }) || compareStockOrder(a, b));
+  else if (ST.stockSort === 'sku') rows.sort((a, b) => a.sku.localeCompare(b.sku));
+  else rows.sort(compareStockOrder);
 
   const totalStock = ST.products.reduce((a, b) => a + (b.stock || 0), 0);
   const zero = ST.products.filter((p) => (p.stock || 0) <= 0).length;
@@ -1816,7 +1823,7 @@ function renderStock() {
     let html = '<tr data-sku="' + esc(p.sku) + '" class="' + (expanded ? 'expanded' : '') + '">' +
       '<td class="pick"><input type="checkbox" data-pick data-sku="' + esc(p.sku) + '" aria-label="' + esc(p.sku) + ' 선택" /></td>' +
       '<td class="sku">' + esc(p.sku) + '</td>' +
-      '<td><div class="name">' + esc(p.name) + '</div>' + (p.memo ? '<div class="sub">' + esc(p.memo) + '</div>' : '') + '</td>' +
+      '<td><div class="name">' + esc(formatProductName(p)) + '</div>' + (p.memo ? '<div class="sub">' + esc(p.memo) + '</div>' : '') + '</td>' +
       '<td class="num"><span class="stock-val ' + stockClass + '">' + p.stock + '</span></td>' +
       '<td class="num">' + (aliases.length ? '<span class="link-count">' + aliases.length + '건</span>' : '<span class="link-none">미연결</span>') + '</td>' +
       '<td class="actions">' +
@@ -1888,7 +1895,7 @@ function openProductModal(product) {
   body.innerHTML =
     '<div class="form-grid">' +
       '<label class="field"><span>SKU (바코드로도 사용)</span><input class="input mono" data-sku value="' + esc(p.sku) + '"' + (isNew ? '' : ' readonly') + ' /></label>' +
-      '<label class="field"><span>상품명</span><input class="input" data-name value="' + esc(p.name) + '" /></label>' +
+      '<label class="field"><span>상품명</span><input class="input" data-name value="' + esc(formatProductName(p)) + '" /></label>' +
       '<label class="field"><span>' + (isNew ? '초기 재고' : '현재고') + (canStock ? ' (직접 수정 시 조정 로그가 남습니다)' : ' (재고 수정 권한 없음)') + '</span><input class="input mono" type="number" data-stock value="' + p.stock + '"' + (canStock ? '' : ' readonly') + ' /></label>' +
       '<label class="field"><span>메모</span><input class="input" data-memo value="' + esc(p.memo || '') + '" /></label>' +
     '</div>' +
@@ -1906,7 +1913,7 @@ function openProductModal(product) {
     delBtn.addEventListener('click', async () => {
       const ok = await confirmModal({
         title: '상품 삭제',
-        message: p.sku + ' / ' + p.name + ' 를 삭제합니다. 연결된 별칭도 함께 지워집니다.',
+        message: p.sku + ' / ' + formatProductName(p.name) + ' 를 삭제합니다. 연결된 별칭도 함께 지워집니다.',
         detail: '이 SKU 가 들어간 지난 입출고 내역은 그대로 남습니다.',
         danger: true,
         okText: '삭제'
@@ -1971,7 +1978,7 @@ function openAdjustModal(product) {
     '</div>';
   const m = openModal({
     title: '재고 조정',
-    sub: product.sku + ' / ' + product.name,
+    sub: product.sku + ' / ' + formatProductName(product.name),
     body: body,
     footer: '<span class="spacer"></span><button class="btn" data-cancel>취소</button><button class="btn primary" data-save>조정</button>'
   });
@@ -1991,7 +1998,7 @@ function openAdjustModal(product) {
 function exportStock() {
   const rows = ST.products.map((p) => ({
     'SKU': p.sku,
-    '상품명': p.name,
+    '상품명': formatProductName(p.name),
     '현재고': p.stock,
     '메모': p.memo || '',
     '별칭': aliasesOf(p.sku).map((a) => a.alias_name).join(' | ')
@@ -2118,7 +2125,7 @@ function stockChangeRowsHtml(result, limit) {
     const style = e.delta > 0 ? ' style="color:var(--ok)"' : ' style="color:var(--err)"';
     return '<tr>' +
       '<td class="sku mono">' + esc(e.sku) + '</td>' +
-      '<td><div class="name">' + esc(e.name || '') + '</div></td>' +
+      '<td><div class="name">' + esc(formatProductName(e.name || '')) + '</div></td>' +
       '<td class="num mono">' + e.before + '</td>' +
       '<td class="num mono"><b>' + e.after + '</b></td>' +
       '<td class="num mono"' + style + '>' + sign + e.delta + '</td>' +
@@ -2267,7 +2274,7 @@ function renderLogs() {
       '<td class="mono">' + esc(l.tracking_no || '') + '</td>' +
       '<td>' + esc(l.recipient || '') + '</td>' +
       '<td class="sku">' + esc(l.sku || '') + '</td>' +
-      '<td>' + esc(l.product_name || '') + '</td>' +
+      '<td>' + esc(formatProductName(l.product_name || '')) + '</td>' +
       '<td class="num" style="color:' + (l.qty_change < 0 ? 'var(--err)' : 'var(--ok)') + ';font-weight:700">' + (l.qty_change > 0 ? '+' : '') + l.qty_change + '</td>' +
       '<td class="num">' + (l.stock_after == null ? '' : l.stock_after) + '</td>' +
       '<td class="dim">' + esc(l.note || '') + '</td>' +
@@ -2296,7 +2303,7 @@ async function exportLogs() {
       '운송장번호': l.tracking_no || '',
       '수하인': l.recipient || '',
       'SKU': l.sku || '',
-      '품목명': l.product_name || '',
+      '품목명': formatProductName(l.product_name || ''),
       '수량 변동': l.qty_change,
       '변동 후 재고': l.stock_after == null ? '' : l.stock_after,
       '비고': l.note || ''
