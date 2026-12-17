@@ -153,8 +153,8 @@ globalThis.window = { addEventListener() {} };
     && idxSrc.includes('id="botAutoCancel"') && idxSrc.includes('id="botNtfy"')
     && idxSrc.includes('id="botLogs"') && idxSrc.includes('id="botToday"'), 'index.html: 봇 패널·토글 3개·내역·오늘 건수');
   check(idxSrc.includes('id="btnPcNotify"') && idxSrc.includes('PC 알림 켜기'), 'index.html: PC 알림 버튼');
-  check(idxSrc.includes('styles.css?v=20261217h') && idxSrc.includes('app.js?v=20261217h'), 'index.html: 캐시 버전 20261217h');
-  check(appSrc.includes("from './lib/bot.js?v=20261217h'"), 'app.js: bot.js import(버전 h)');
+  check(idxSrc.includes('styles.css?v=20261217i') && idxSrc.includes('app.js?v=20261217i'), 'index.html: 캐시 버전 20261217i');
+  check(appSrc.includes("from './lib/bot.js?v=20261217i'"), 'app.js: bot.js import(버전 i)');
   check(appSrc.includes('silent: true') && appSrc.includes('new Notification('), 'app.js: silent:true Notification');
   check(appSrc.includes('botBaselineReady') && appSrc.includes('primeNotifyBaseline'),
     'app.js: 첫 로드 기준선(알림 폭탄 방지)');
@@ -169,6 +169,44 @@ globalThis.window = { addEventListener() {} };
   check(appSrc.includes('notificationsSupported()') && appSrc.includes('PC 알림 차단됨'),
     'app.js: 권한 거부·미지원 안내');
   check(appSrc.includes("esc(l.item_summary") || appSrc.includes("esc(main)"), 'app.js: 내역 textContent/esc 렌더(XSS 방지)');
+
+  /* 자동 발주 전용 탭 분리(2026-12-17) */
+  check(idxSrc.includes('data-view="bot"') && idxSrc.includes('id="view-bot"')
+    && idxSrc.includes('id="tabBotDot"') && idxSrc.includes('id="tabBotDotM"'),
+    'index.html: 자동 발주 탭(상단·하단) + 상태 점');
+  {
+    const outStart = idxSrc.indexOf('id="view-outbound"');
+    const botStart = idxSrc.indexOf('id="view-bot"');
+    const inStart = idxSrc.indexOf('id="view-inbound"');
+    const panelAt = idxSrc.indexOf('id="botPanel"');
+    check(outStart > -1 && botStart > outStart && panelAt > botStart && panelAt < inStart && inStart > botStart,
+      'index.html: 봇 패널이 출고 검수가 아닌 자동 발주 전용 view-bot 안에 있다');
+    const outboundBlock = idxSrc.slice(outStart, botStart);
+    check(!outboundBlock.includes('botPanel') && !outboundBlock.includes('botAutoConfirm') && !outboundBlock.includes('botToday')
+      && !outboundBlock.includes('botLogs'), 'index.html: 출고 검수 화면에는 자동 발주 패널 요소가 없다');
+    check(!idxSrc.includes('id="botToggle"') && !idxSrc.includes('id="botBody" hidden'),
+      'index.html: 접이식 토글 제거 — 자동 발주 탭에서 항상 펼쳐진 전용 화면');
+    check(idxSrc.includes('<span>자동 발주</span>') && idxSrc.includes('tabbtn-label">자동 발주'),
+      'index.html: 탭 라벨 자동 발주(상단·하단)');
+  }
+  check(appSrc.includes("outbound: 'can_outbound', bot: 'can_outbound'")
+    && appSrc.includes("'outbound', 'bot', 'inbound', 'stock', 'logs', 'accounts', 'settings'"),
+    'app.js: 자동 발주 탭 권한(can_outbound)·화면 전환 목록');
+  check(appSrc.includes("else if (ST.view === 'bot') { renderBotPanel(); }")
+    && appSrc.includes("if (view === 'bot') { loadBot(false); }"),
+    'app.js: 자동 발주 탭 렌더·진입 시 갱신');
+  check(appSrc.includes("['#tabBotDot', '#tabBotDotM']") && appSrc.includes("tab-dot' + (active ? ' on' : '')"),
+    'app.js: 탭 상태 점(발주·취소 ON 이면 초록)');
+  check(appSrc.includes('btnPcNotify') && appSrc.includes('startBotWatch();')
+    && appSrc.includes('setInterval(botQuietRefresh, 20000)') && appSrc.includes('silent: true'),
+    'app.js: PC 알림 버튼·20초 폴링·silent 알림 유지(탭 위치 무관)');
+  check(!appSrc.includes('BOT_OPEN_KEY') && !appSrc.includes('botToggle'), 'app.js: 접이식 패널 상태 제거');
+  {
+    const cssSrc = readFileSync(new URL('../assets/styles.css', import.meta.url), 'utf8');
+    check(cssSrc.includes('.tab-dot.on') && cssSrc.includes('.tabbtn .tab-dot')
+      && cssSrc.includes('.bot-hero') && cssSrc.includes('.bot-body { padding: 16px 18px 18px; display: grid;'),
+      'styles.css: 자동 발주 탭 상태 점·전용 화면 스타일');
+  }
 
   check(storeSrc.includes("client.from('bot_settings')")
     && storeSrc.includes("select('id,auto_confirm_enabled,auto_cancel_enabled,ntfy_enabled,updated_at')"),

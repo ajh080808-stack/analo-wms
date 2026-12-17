@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261217h" />
+<link rel="stylesheet" href="assets/styles.css?v=20261217i" />
 </head>
 <body class="auth-locked">
 
@@ -68,6 +68,7 @@
 
 <nav class="tabs" id="tabs" aria-label="주요 화면">
   <button class="tab active" data-view="outbound" data-perm="can_outbound" type="button">출고 검수</button>
+  <button class="tab" data-view="bot" data-perm="can_outbound" type="button"><span>자동 발주</span><span class="tab-dot" id="tabBotDot" aria-hidden="true"></span></button>
   <button class="tab" data-view="inbound" data-perm="can_inbound" type="button">입고</button>
   <button class="tab" data-view="stock" type="button">재고</button>
   <button class="tab" data-view="logs" type="button">입출고 내역</button>
@@ -78,38 +79,6 @@
 <main class="main">
 
   <section class="view" id="view-outbound" aria-label="출고 검수">
-    <!-- 자동 발주·취소(서버 analo-sync 20초 봇): 토글 3개 + 오늘 건수 + 최근 처리 내역. can_outbound 만 보인다 -->
-    <section class="bot-panel" id="botPanel" data-perm="can_outbound" aria-label="자동 발주·취소">
-      <div class="bot-head">
-        <button class="bot-toggle" id="botToggle" type="button" aria-expanded="false" aria-controls="botBody">
-          <span class="bot-dot" id="botDot" aria-hidden="true"></span>
-          <b class="bot-title">자동 발주·취소</b>
-          <span class="bot-sum" id="botSum">불러오는 중</span>
-          <span class="bot-caret" aria-hidden="true">▾</span>
-        </button>
-        <span class="bot-today" id="botToday">오늘 자동 발주 0건 · 자동 취소 0건</span>
-      </div>
-      <div class="bot-body" id="botBody" hidden>
-        <div class="bot-switches">
-          <div class="bot-switch-row">
-            <div class="bot-switch-text"><div class="setting-label">자동 발주확인</div><div class="dim small">결제 완료(발송 대기) 새 주문을 자동으로 발주확인합니다</div></div>
-            <label class="switch" title="자동 발주확인"><input type="checkbox" id="botAutoConfirm" aria-label="자동 발주확인" /><span></span></label>
-          </div>
-          <div class="bot-switch-row">
-            <div class="bot-switch-text"><div class="setting-label">자동 취소승인</div><div class="dim small">발송 대기 주문의 취소 요청만 자동 승인합니다 (반품·교환 제외)</div></div>
-            <label class="switch" title="자동 취소승인"><input type="checkbox" id="botAutoCancel" aria-label="자동 취소승인" /><span></span></label>
-          </div>
-          <div class="bot-switch-row">
-            <div class="bot-switch-text"><div class="setting-label">휴대폰 알림 (ntfy)</div><div class="dim small">발주확인·취소승인·보류 결과를 휴대폰으로 받습니다</div></div>
-            <label class="switch" title="휴대폰 알림"><input type="checkbox" id="botNtfy" aria-label="휴대폰 알림" /><span></span></label>
-          </div>
-        </div>
-        <div class="bot-logs-head"><b>최근 처리 내역</b><span class="dim small" id="botLogsMeta"></span></div>
-        <ul class="bot-logs" id="botLogs"></ul>
-        <div class="bot-foot dim small">자동 취소는 출고 완료·송장 발급 전(발송 대기) 주문만 승인하고 나머지는 '취소보류'로 남깁니다. PC 24H 봇을 끄고 켜세요.</div>
-      </div>
-    </section>
-
     <!-- 반품 완료 확인 대기: 양품(재고 +1) / 파손·폐기(재고 유지)를 직접 고른다. 0건이면 숨긴다. -->
     <div class="ret-panel" id="returnPanel" hidden aria-label="반품 완료 확인 대기" aria-live="polite">
       <div class="ret-head">
@@ -200,6 +169,49 @@
         <div id="ticketWrap"></div>
       </section>
     </div>
+  </section>
+
+  <section class="view" id="view-bot" hidden aria-label="자동 발주">
+    <!-- 자동 발주·취소(서버 analo-sync 20초 봇): 전용 탭. 스위치 3개 + 오늘 건수 + 최근 처리 내역. can_outbound 만 보인다 -->
+    <section class="bot-panel" id="botPanel" data-perm="can_outbound" aria-label="자동 발주·취소">
+      <div class="bot-hero">
+        <div class="bot-hero-main">
+          <span class="bot-dot" id="botDot" aria-hidden="true"></span>
+          <div class="bot-hero-text">
+            <h2 class="bot-title">자동 발주·취소</h2>
+            <div class="bot-sub">서버가 20초마다 켜진 스위치대로 네이버 주문을 자동 처리합니다. 결과는 최근 처리 내역과 PC·휴대폰 알림으로 옵니다.</div>
+          </div>
+        </div>
+        <div class="bot-hero-stats">
+          <span class="bot-sum" id="botSum">불러오는 중</span>
+          <span class="bot-today" id="botToday">오늘 자동 발주 0건 · 자동 취소 0건</span>
+        </div>
+      </div>
+      <div class="bot-body" id="botBody">
+        <div class="bot-col">
+          <div class="bot-section-head"><b>자동 처리 스위치</b><span class="dim small">켜거나 끄면 바로 서버에 저장됩니다</span></div>
+          <div class="bot-switches">
+            <div class="bot-switch-row">
+              <div class="bot-switch-text"><div class="setting-label">자동 발주확인</div><div class="dim small">결제 완료(발송 대기) 새 주문을 자동으로 발주확인합니다</div></div>
+              <label class="switch" title="자동 발주확인"><input type="checkbox" id="botAutoConfirm" aria-label="자동 발주확인" /><span></span></label>
+            </div>
+            <div class="bot-switch-row">
+              <div class="bot-switch-text"><div class="setting-label">자동 취소승인</div><div class="dim small">발송 대기 주문의 취소 요청만 자동 승인합니다 (반품·교환 제외)</div></div>
+              <label class="switch" title="자동 취소승인"><input type="checkbox" id="botAutoCancel" aria-label="자동 취소승인" /><span></span></label>
+            </div>
+            <div class="bot-switch-row">
+              <div class="bot-switch-text"><div class="setting-label">휴대폰 알림 (ntfy)</div><div class="dim small">발주확인·취소승인·보류 결과를 휴대폰으로 받습니다</div></div>
+              <label class="switch" title="휴대폰 알림"><input type="checkbox" id="botNtfy" aria-label="휴대폰 알림" /><span></span></label>
+            </div>
+          </div>
+          <div class="bot-foot dim small">자동 취소는 출고 완료·송장 발급 전(발송 대기) 주문만 승인하고 나머지는 '취소보류'로 남깁니다. PC 24H 봇을 끄고 켜세요.</div>
+        </div>
+        <div class="bot-col">
+          <div class="bot-logs-head"><b>최근 처리 내역</b><span class="dim small" id="botLogsMeta"></span></div>
+          <ul class="bot-logs" id="botLogs"></ul>
+        </div>
+      </div>
+    </section>
   </section>
 
   <section class="view" id="view-inbound" hidden aria-label="입고">
@@ -412,6 +424,10 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7V5.5A1.5 1.5 0 0 1 5.5 4H7M17 4h1.5A1.5 1.5 0 0 1 20 5.5V7M20 17v1.5a1.5 1.5 0 0 1-1.5 1.5H17M7 20H5.5A1.5 1.5 0 0 1 4 18.5V17"/><path d="M7.5 8v8M10.5 8v8M13.5 8v8M16.5 8v8"/></svg>
     <span>출고 검수</span>
   </button>
+  <button class="tabbtn" data-view="bot" data-perm="can_outbound" type="button">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6L13 3Z"/></svg>
+    <span class="tabbtn-label">자동 발주<span class="tab-dot" id="tabBotDotM" aria-hidden="true"></span></span>
+  </button>
   <button class="tabbtn" data-view="inbound" data-perm="can_inbound" type="button">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0 4-4m-4 4-4-4"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>
     <span>입고</span>
@@ -442,12 +458,12 @@
 <div id="modalRoot"></div>
 <div id="toastWrap" class="toast-wrap" aria-live="polite"></div>
 
-<script src="assets/config.js?v=20261217h"></script>
+<script src="assets/config.js?v=20261217i"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/vendor/supabase.js"></script>
 <script src="assets/vendor/html5-qrcode.min.js"></script>
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/qrcode.min.js"></script>
-<script type="module" src="assets/app.js?v=20261217h"></script>
+<script type="module" src="assets/app.js?v=20261217i"></script>
 </body>
 </html>

@@ -1,28 +1,28 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217h';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217h';
-import { readFile } from './lib/import.js?v=20261217h';
-import { createLabelPrinter } from './lib/labels.js?v=20261217h';
-import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder, isAblyPackingReady, isAblyPackingWaiting, isAblyTrackingIssued, needsTracking } from './lib/active.js?v=20261217h';
-import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217h';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217i';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217i';
+import { readFile } from './lib/import.js?v=20261217i';
+import { createLabelPrinter } from './lib/labels.js?v=20261217i';
+import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder, isAblyPackingReady, isAblyPackingWaiting, isAblyTrackingIssued, needsTracking } from './lib/active.js?v=20261217i';
+import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217i';
 import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
-} from './lib/stockexcel.js?v=20261217h';
-import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217h';
-import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217h';
-import { buildLogenRows, buildLogenWorkbook, logenFileName, logenTargets, pruneLogenSelection, isLogenTarget } from './lib/logenexcel.js?v=20261217h';
-import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217h';
+} from './lib/stockexcel.js?v=20261217i';
+import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217i';
+import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217i';
+import { buildLogenRows, buildLogenWorkbook, logenFileName, logenTargets, pruneLogenSelection, isLogenTarget } from './lib/logenexcel.js?v=20261217i';
+import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217i';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
-} from './lib/auth.js?v=20261217h';
+} from './lib/auth.js?v=20261217i';
 import {
   botSettingsWithDefaults, botActionLabel, botResultLabel, botResultKind, botOrderTail,
   botSummary, countTodayBotActions, sortBotLogsDesc, maxBotLogId, maxShipmentId,
   pickFreshBotLogs, pickFreshShipments, buildBotNotifications, buildShipmentNotification
-} from './lib/bot.js?v=20261217h';
+} from './lib/bot.js?v=20261217i';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -97,7 +97,6 @@ const CFG_KEY = 'analo.cfg.v1';
 const SET_KEY = 'analo.set.v1';
 const META_KEY = 'analo.meta.v1';
 const LOGEN_PICK_KEY = 'analo.logen.pick.v1';
-const BOT_OPEN_KEY = 'analo.botOpen.v1';
 const PC_NOTIFY_KEY = 'analo.pcNotify.v1';
 const LAST_NOTIFIED_BOT_KEY = 'analo.lastNotified.botLogId';
 const LAST_NOTIFIED_SHIP_KEY = 'analo.lastNotified.shipmentId';
@@ -166,8 +165,8 @@ const ST = {
   importing: false
 };
 
-/* 자동 발주·취소 패널과 PC 데스크톱 알림 상태(마이그레이션 012) */
-ST.bot = { settings: null, logs: [], loaded: false, busy: false, error: null, open: false };
+/* 자동 발주·취소 탭과 PC 데스크톱 알림 상태(마이그레이션 012) */
+ST.bot = { settings: null, logs: [], loaded: false, busy: false, error: null };
 
 let modalDepth = 0;
 
@@ -205,7 +204,7 @@ function rpcErrorText(res) {
   return map[res.error] || String(res.error || '잠시 후 다시 시도하세요');
 }
 
-const PERM_TABS = { outbound: 'can_outbound', inbound: 'can_inbound', accounts: 'is_admin' };
+const PERM_TABS = { outbound: 'can_outbound', bot: 'can_outbound', inbound: 'can_inbound', accounts: 'is_admin' };
 
 function viewAllowed(view) {
   const need = PERM_TABS[view];
@@ -213,7 +212,7 @@ function viewAllowed(view) {
 }
 
 function firstAllowedView() {
-  const order = ['outbound', 'inbound', 'stock', 'logs', 'accounts', 'settings'];
+  const order = ['outbound', 'bot', 'inbound', 'stock', 'logs', 'accounts', 'settings'];
   for (let i = 0; i < order.length; i++) if (viewAllowed(order[i])) return order[i];
   return 'settings';
 }
@@ -470,14 +469,6 @@ let botLastSeenShipmentId = 0;
 let botWatchTimer = null;
 let botPollBusy = false;
 
-(function initBotPanelOpen() {
-  let saved = null;
-  try { saved = localStorage.getItem(BOT_OPEN_KEY); } catch (e) {}
-  if (saved === '1') ST.bot.open = true;
-  else if (saved === '0') ST.bot.open = false;
-  else ST.bot.open = (window.innerWidth || 1024) >= 720;
-})();
-
 function primeNotifyBaseline() {
   botLastSeenLogId = maxBotLogId(ST.bot.logs);
   botLastSeenShipmentId = maxShipmentId(ST.shipments);
@@ -611,13 +602,17 @@ function renderBotPanel() {
   if (dot) dot.className = 'bot-dot' + (active ? ' on' : '');
   panel.classList.toggle('is-on', active);
   panel.classList.toggle('busy', !!ST.bot.busy);
+  /* 상단·하단 '자동 발주' 탭의 상태 점: 발주·취소 중 하나라도 ON 이면 초록 */
+  ['#tabBotDot', '#tabBotDotM'].forEach((sel) => {
+    const d = $(sel);
+    if (d) d.className = 'tab-dot' + (active ? ' on' : '');
+  });
+  $$('.tab[data-view="bot"], .tabbtn[data-view="bot"]').forEach((tab) => {
+    tab.title = '자동 발주 — ' + (s ? botSummary(s) : (ST.bot.error ? '상태를 불러오지 못했습니다' : '상태 불러오는 중'));
+  });
   const counts = countTodayBotActions(logs, kstDateKey(), kstDateKey);
   const todayEl = $('#botToday');
   if (todayEl) todayEl.textContent = '오늘 자동 발주 ' + counts.confirm + '건 · 자동 취소 ' + counts.cancel + '건';
-  const toggle = $('#botToggle');
-  if (toggle) toggle.setAttribute('aria-expanded', ST.bot.open ? 'true' : 'false');
-  const body = $('#botBody');
-  if (body) body.hidden = !ST.bot.open;
   const sc = s || botSettingsWithDefaults(null);
   [['#botAutoConfirm', 'auto_confirm_enabled'], ['#botAutoCancel', 'auto_cancel_enabled'], ['#botNtfy', 'ntfy_enabled']].forEach(([sel, key]) => {
     const el = $(sel);
@@ -696,12 +691,6 @@ async function onBotSwitchChange(key, checked) {
   }
 }
 function bindBotUI() {
-  const toggle = $('#botToggle');
-  if (toggle) toggle.addEventListener('click', () => {
-    ST.bot.open = !ST.bot.open;
-    try { localStorage.setItem(BOT_OPEN_KEY, ST.bot.open ? '1' : '0'); } catch (e) {}
-    renderBotPanel();
-  });
   const bind = (sel, key) => {
     const el = $(sel);
     if (el) el.addEventListener('change', (e) => { onBotSwitchChange(key, e.target.checked); });
@@ -721,7 +710,6 @@ async function botQuietRefresh() {
     const snap = await ST.store.load();
     applySnapshot(snap);
     await loadBot(true);
-    if (ST.view === 'outbound') renderBotPanel();
   } catch (e) { /* 폴링 실패는 조용히 넘기고 다음 주기에 다시 */ }
   finally { botPollBusy = false; }
 }
@@ -762,12 +750,13 @@ function batchList() {
 function setView(view) {
   if (!viewAllowed(view)) view = firstAllowedView();
   ST.view = view;
-  ['outbound', 'inbound', 'stock', 'logs', 'accounts', 'settings'].forEach((v) => {
+  ['outbound', 'bot', 'inbound', 'stock', 'logs', 'accounts', 'settings'].forEach((v) => {
     const el = document.getElementById('view-' + v);
     if (el) el.hidden = v !== view;
   });
   $$('.tab').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   $$('.tabbtn').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  if (view === 'bot') { loadBot(false); }
   if (view === 'logs') { refreshLogs().catch(() => {}); }
   if (view === 'inbound') { loadRecentIn().catch(() => {}); }
   if (view === 'settings') { fillSettings(); }
@@ -779,6 +768,7 @@ function setView(view) {
 
 function renderCurrentView(quiet) {
   if (ST.view === 'outbound') { renderOutbound(); }
+  else if (ST.view === 'bot') { renderBotPanel(); }
   else if (ST.view === 'inbound') { renderInbound(); }
   else if (ST.view === 'stock') { renderStock(); }
   else if (ST.view === 'accounts') { renderAccounts(); }
@@ -806,7 +796,6 @@ function renderOutbound() {
   const splitEl = $('.out-split');
   if (splitEl) splitEl.classList.toggle('ticket-open', !!(ST.current && ST.current.shipment));
   renderReturns();
-  renderBotPanel();
   renderKpi(groups);
   renderLogenButton();
   renderListChips(groups);
