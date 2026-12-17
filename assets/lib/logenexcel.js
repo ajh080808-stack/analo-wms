@@ -1,0 +1,171 @@
+/* 로젠택배 일괄등록 엑셀 (파일변환예제문서 첫 시트 '엑셀파일 첫행-제목없음'과 같은 제목행 없는 11열)
+
+   규칙(2026-12-17 확정)
+   - 대상은 아직 송장번호가 등록되지 않은 '송장 대기' 주문만이다.
+     이미 송장번호가 있는 주문(숫자 8~14자리)과 출고 완료된 주문은 단 1건도 넣지 않는다.
+   - 같은 주문(같은 shipment_id 안의 같은 order_id)의 품목 여러 개는 한 행(송장 1건)으로 묶고,
+     서로 다른 주문(order_id 가 다름)은 반드시 별도 행으로 뽑는다.
+   - 품목명은 analo-wms 재고 이름(products.name) 그대로 쓴다.
+     한 주문에 품목이 여러 개면 ' # ' 로 잇고, 수량이 2 이상이면 '품목명 × 2' 로 표기한다.
+   - 11열 구조
+     A 수하인명 · B 빈칸 · C 수하인주소 · D 빈칸 · E 수하인핸드폰번호 ·
+     F 택배수량(1) · G 택배운임(2800) · H 운임구분('010' 문자열) · I 품목명 · J 빈칸 · K 배송메세지
+
+   이 파일은 DB 를 건드리지 않는다. 화면의 shipments/items/products 로 엑셀만 만든다. */
+
+import { normalizedTracking } from './active.js';
+import { itemBelongsToShipment, shipmentKey } from './store.js';
+
+export const LOGEN_SHEET_NAME = '엑셀파일 첫행-제목없음';
+export const LOGEN_FARE = 2800;
+export const LOGEN_FARE_CODE = '010';
+export const LOGEN_QTY_PER_ROW = 1;
+export const LOGEN_ITEM_SEPARATOR = ' # ';
+export const LOGEN_COLUMN_COUNT = 11;
+
+const TRACKING_RE = /^[0-9]{8,14}$/;
+
+/* 로젠 일괄등록 엑셀에 넣을 송장 대기 주문인가.
+   - status 가 completed 면 제외(이미 출고 끝)
+   - tracking_no 가 숫자 8~14자리면 '송장번호 있음' → 제외 (awaiting_tracking 값과 상관없이 절대 넣지 않는다)
+   - 그 밖(송장번호가 비었거나 형식 밖)은 송장 대기로 본다. active.js 의 isTrackingMissing 과 같은 뼈대. */
+export function isLogenTarget(ship) {
+  if (!ship) return false;
+  if (String(ship.status || '') === 'completed') return false;
+  const tracking = normalizedTracking(ship.tracking_no);
+  if (TRACKING_RE.test(tracking)) return false;
+  return true;
+}
+
+/* 송장 대기 주문만 골라 오래된 순으로 돌려준다. */
+export function logenTargets(shipments) {
+  const list = (shipments || []).filter(isLogenTarget);
+  return list.sort((a, b) => {
+    const ta = new Date(a.created_at || 0).getTime() || 0;
+    const tb = new Date(b.created_at || 0).getTime() || 0;
+    if (ta !== tb) return ta - tb;
+    const ia = Number(a.shipment_id || 0);
+    const ib = Number(b.shipment_id || 0);
+    if (ia !== ib) return ia - ib;
+    return shipmentKey(a).localeCompare(shipmentKey(b));
+  });
+}
+
+/* 품목 1줄의 표시 이름: 재고 이름(products.name)이 최우선, 없으면 명세 이름 */
+export function logenItemName(item, prodMap) {
+  const sku = item && item.sku ? String(item.sku) : '';
+  const p = sku && prodMap ? prodMap.get(sku) : null;
+  if (p && p.name) return String(p.name).trim();
+  return String((item && (item.clean_item_name || item.raw_item_name)) || sku || '').trim();
+}
+
+/* 한 주문의 품목들 → '품목A # 품목B × 2' (같은 품목은 수량을 합친다) */
+export function logenItemText(items, prodMap) {
+  const totals = new Map();
+  (items || []).forEach((it) => {
+    if (!it || it.is_canceled) return;
+    const qty = Math.max(0, Number(it.required_qty || 0));
+    if (qty <= 0) return;
+    const name = logenItemName(it, prodMap);
+    if (!name) return;
+    totals.set(name, (totals.get(name) || 0) + qty);
+  });
+  const parts = [];
+  totals.forEach((qty, name) => {
+    parts.push(qty > 1 ? name + ' × ' + qty : name);
+  });
+  return parts.join(LOGEN_ITEM_SEPARATOR);
+}
+
+/* 화면의 shipments/items/products → 로젠 엑셀 행 목록.
+   한 행 = 한 주문(같은 shipment_id + 같은 order_id) = 송장 1건.
+   서로 다른 주문은 order_id 로 갈라 반드시 별도 행이 된다. */
+export function buildLogenRows(shipments, items, products) {
+  const prodMap = new Map();
+  (products || []).forEach((p) => {
+    if (p && p.sku) prodMap.set(String(p.sku), p);
+  });
+  const allItems = items || [];
+  const rows = [];
+  logenTargets(shipments).forEach((ship) => {
+    const shipItems = allItems.filter(
+      (it) => it && itemBelongsToShipment(it, ship) && !it.is_canceled && Number(it.required_qty || 0) > 0
+    );
+    /* 같은 행 안에서도 주문(order_id)이 다르면 절대 합치지 않는다 → order_id 별로 묶는다. */
+    const groups = new Map();
+    shipItems.forEach((it) => {
+      const orderId = String(it.order_id || ship.order_no || '').trim() || ('shipment:' + shipmentKey(ship));
+      if (!groups.has(orderId)) groups.set(orderId, []);
+      groups.get(orderId).push(it);
+    });
+    if (groups.size === 0) {
+      groups.set(String(ship.order_no || '').trim() || ('shipment:' + shipmentKey(ship)), []);
+    }
+    groups.forEach((list, orderId) => {
+      const address = String(ship.recipient_address || '').trim();
+      const phone = String(ship.recipient_phone || '').trim();
+      const memo = String(ship.shipping_memo || '').trim();
+      const itemText = logenItemText(list, prodMap);
+      rows.push({
+        shipment_id: ship.shipment_id != null ? ship.shipment_id : '',
+        shipment_key: shipmentKey(ship),
+        order_id: orderId,
+        recipient: String(ship.recipient || '').trim(),
+        recipient_address: address,
+        recipient_phone: phone,
+        shipping_memo: memo,
+        item_text: itemText,
+        missing_address: !address,
+        missing_phone: !phone,
+        missing_item: !itemText
+      });
+    });
+  });
+  return rows;
+}
+
+/* 엑셀 AOA(값 배열). 예제 파일과 같은 11열, 제목행 없음.
+   B·D·J 는 빈칸(null → 셀 값 없음), H 운임구분은 반드시 문자열 '010'(앞자리 0 보존). */
+export function buildLogenAoa(rows) {
+  return (rows || []).map((r) => [
+    r.recipient || '',
+    null,
+    r.recipient_address || '',
+    null,
+    r.recipient_phone || '',
+    LOGEN_QTY_PER_ROW,
+    LOGEN_FARE,
+    String(LOGEN_FARE_CODE),
+    r.item_text || '',
+    null,
+    r.shipping_memo || ''
+  ]);
+}
+
+/* 엑셀 파일 만들기. XLSX 는 브라우저에 이미 실려 있다(xlsx.full.min.js). */
+export function buildLogenWorkbook(XLSXlib, rows) {
+  const aoa = buildLogenAoa(rows);
+  const ws = XLSXlib.utils.aoa_to_sheet(aoa);
+  /* 마지막 칸이 비어 있어도 범위를 A~K(11열)로 고정한다. */
+  ws['!ref'] = XLSXlib.utils.encode_range({
+    s: { r: 0, c: 0 },
+    e: { r: Math.max(0, aoa.length - 1), c: LOGEN_COLUMN_COUNT - 1 }
+  });
+  ws['!cols'] = [
+    { wch: 12 }, { wch: 4 }, { wch: 44 }, { wch: 14 }, { wch: 16 },
+    { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 40 }, { wch: 4 }, { wch: 30 }
+  ];
+  const wb = XLSXlib.utils.book_new();
+  XLSXlib.utils.book_append_sheet(wb, ws, LOGEN_SHEET_NAME);
+  return wb;
+}
+
+/* 파일 이름: 로젠_일괄등록_YYYY-MM-DD.xlsx (날짜는 이 기기의 현지 날짜) */
+export function logenFileName(now) {
+  const d = now ? new Date(now) : new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const key = isNaN(d.getTime())
+    ? ''
+    : d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  return '로젠_일괄등록_' + (key || 'today') + '.xlsx';
+}

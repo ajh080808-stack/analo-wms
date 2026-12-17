@@ -1211,3 +1211,11 @@ body.auth-locked { background: #0e1419; }
   .ret-actions { display: grid; grid-template-columns: 1fr 1fr; }
   .ret-actions .btn { width: 100%; }
 }
+
+/* 로젠 일괄등록 엑셀 도구줄 (출고 검수) */
+.ol-tool { display: flex; align-items: center; gap: 8px; margin: -2px 0 10px; flex-wrap: wrap; }
+.ol-tool .btn { font-weight: 600; }
+@media (max-width: 900px) {
+  .ol-tool { margin: 0 0 8px; }
+  .ol-tool .dim { font-size: 11px; }
+}

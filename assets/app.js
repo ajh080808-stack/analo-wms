@@ -11,6 +11,7 @@ import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
 } from './lib/stockexcel.js?v=20261216j';
 import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261216j';
+import { buildLogenRows, buildLogenWorkbook, logenFileName } from './lib/logenexcel.js?v=20261217a';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
@@ -502,11 +503,59 @@ function renderOutbound() {
   if (splitEl) splitEl.classList.toggle('ticket-open', !!(ST.current && ST.current.shipment));
   renderReturns();
   renderKpi(groups);
+  renderLogenButton();
   renderListChips(groups);
   renderOutList(groups);
   renderTicket();
   renderScanMiss();
   renderScanState();
+}
+
+/* ---------------- 로젠 일괄등록 엑셀 내려받기 ----------------
+   송장번호가 아직 없는 '송장 대기' 주문만 한 번에 내려받는다.
+   이미 송장이 등록된 주문은 단 1건도 넣지 않는다(로젠에 중복 등록 방지). */
+function renderLogenButton() {
+  const btn = $('#btnLogenExcel');
+  if (!btn) return;
+  const rows = buildLogenRows(ST.shipments || [], ST.items || [], ST.products || []);
+  const n = rows.length;
+  btn.textContent = '로젠 엑셀 받기 (' + n + '건)';
+  btn.disabled = n === 0;
+  btn.title = n === 0
+    ? '송장번호가 아직 없는 주문이 없습니다'
+    : '송장번호가 없는 송장 대기 주문 ' + n + '건만 로젠 일괄등록 엑셀로 내려받습니다';
+}
+
+function downloadLogenExcel() {
+  if (typeof XLSX === 'undefined') {
+    toast('엑셀 라이브러리를 불러오지 못했습니다', 'err');
+    return;
+  }
+  const rows = buildLogenRows(ST.shipments || [], ST.items || [], ST.products || []);
+  if (!rows.length) {
+    renderLogenButton();
+    toast('송장번호가 아직 없는 주문이 없습니다', 'err');
+    return;
+  }
+  try {
+    const wb = buildLogenWorkbook(XLSX, rows);
+    XLSX.writeFile(wb, logenFileName());
+  } catch (err) {
+    toast('엑셀을 만들지 못했습니다: ' + (err && err.message ? err.message : ''), 'err', 5200);
+    return;
+  }
+  const missAddress = rows.filter((r) => r.missing_address).length;
+  const missPhone = rows.filter((r) => r.missing_phone).length;
+  const missItem = rows.filter((r) => r.missing_item).length;
+  if (missAddress || missPhone || missItem) {
+    const bits = [];
+    if (missAddress) bits.push('주소 ' + missAddress + '건');
+    if (missPhone) bits.push('핸드폰 ' + missPhone + '건');
+    if (missItem) bits.push('품목 ' + missItem + '건');
+    toast('로젠 엑셀 ' + rows.length + '건 내려받음. 빈 칸: ' + bits.join(', ') + ' — 새로고침 뒤 다시 받아 주세요', 'err', 5600);
+  } else {
+    toast('로젠 엑셀 ' + rows.length + '건 내려받았습니다 (송장 대기만)', 'ok', 3600);
+  }
 }
 
 /* ---------------- 반품 완료 확인 대기 ----------------
@@ -2678,6 +2727,8 @@ function bindGlobal() {
 
   $('#btnCloseDay').addEventListener('click', () => closeDay());
   $('#btnReopenDay').addEventListener('click', () => reopenDay());
+  const logenBtn = $('#btnLogenExcel');
+  if (logenBtn) logenBtn.addEventListener('click', downloadLogenExcel);
 
   $('#scanMiss').addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-act]');
