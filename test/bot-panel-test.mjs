@@ -153,8 +153,8 @@ globalThis.window = { addEventListener() {} };
     && idxSrc.includes('id="botAutoCancel"') && idxSrc.includes('id="botNtfy"')
     && idxSrc.includes('id="botLogs"') && idxSrc.includes('id="botToday"'), 'index.html: 봇 패널·토글 3개·내역·오늘 건수');
   check(idxSrc.includes('id="btnPcNotify"') && idxSrc.includes('PC 알림 켜기'), 'index.html: PC 알림 버튼');
-  check(idxSrc.includes('styles.css?v=20261217i') && idxSrc.includes('app.js?v=20261217i'), 'index.html: 캐시 버전 20261217i');
-  check(appSrc.includes("from './lib/bot.js?v=20261217i'"), 'app.js: bot.js import(버전 i)');
+  check(idxSrc.includes('styles.css?v=20261217j') && idxSrc.includes('app.js?v=20261217j'), 'index.html: 캐시 버전 20261217j');
+  check(appSrc.includes("from './lib/bot.js?v=20261217j'"), 'app.js: bot.js import(버전 i)');
   check(appSrc.includes('silent: true') && appSrc.includes('new Notification('), 'app.js: silent:true Notification');
   check(appSrc.includes('botBaselineReady') && appSrc.includes('primeNotifyBaseline'),
     'app.js: 첫 로드 기준선(알림 폭탄 방지)');

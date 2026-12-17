@@ -4,6 +4,7 @@
    화면 코드는 어느 모드인지 몰라도 되게 맞춰 둔다. */
 
 import { isAblyManualOrder } from './active.js';
+import { postDispatch, normalizeTrackingInput, isValidTracking, dispatchChannelLabel } from './dispatch.js';
 
 const KEY = 'analo.wms.v1';
 
@@ -90,7 +91,9 @@ function emptyDb() {
 
 /* ---------------- local ---------------- */
 
-export function createLocalStore() {
+export function createLocalStore(opts) {
+  const options = opts || {};
+  const syncUrl = String(options.syncUrl || '').replace(/\/+$/, '');
   const listeners = [];
   let db = load();
   let channel = null;
@@ -197,6 +200,48 @@ export function createLocalStore() {
     async deleteAlias(id) {
       db.aliases = db.aliases.filter((a) => String(a.id) !== String(id));
       save(); emit();
+    },
+
+    /* 송장 등록 및 발송처리 (로컬 모드)
+       운영은 analo-sync 가 쇼핑몰 발송처리를 하고 DB 를 바꾼다. 로컬 모드에서는 서버가 있으면
+       같이 부러 보고(주소만 있으면), 응답이 성공이면 이 브라우저 저장소에도 같은 규칙으로 반영한다.
+       재고는 건드리지 않는다(출고 확정 때만 움직인다). */
+    async registerDispatch(target, trackingNo) {
+      const ship = resolveShipment(db.shipments, target);
+      if (!ship) return { ok: false, status: 0, code: 'not_found', message: '주문을 찾지 못했습니다' };
+      const tracking = normalizeTrackingInput(trackingNo);
+      if (!isValidTracking(tracking)) {
+        return { ok: false, status: 0, code: 'bad_tracking', message: '송장번호는 숫자 8~14자리입니다' };
+      }
+      const dup = db.shipments.find((s) => s !== ship && normalizeTrackingInput(s.tracking_no) === tracking);
+      if (dup) {
+        return { ok: false, status: 0, code: 'duplicate_tracking', message: '같은 송장번호가 다른 주문에 이미 있습니다' };
+      }
+      let server = null;
+      if (syncUrl && ship.shipment_id != null) {
+        server = await postDispatch({ syncUrl: syncUrl, shipmentId: ship.shipment_id, trackingNo: tracking });
+        if (!server.ok) return server;
+      }
+      const now = nowIso();
+      ship.tracking_no = tracking;
+      ship.awaiting_tracking = false;
+      ship.tracking_registered_at = now;
+      ship.created_at = now;
+      if (!ship.carrier_name) ship.carrier_name = '로젠택배';
+      ship.carrier_code = ship.carrier_code || 'KGB';
+      ship.updated_at = now;
+      db.items.forEach((it) => {
+        if (it.shipment_id != null && String(it.shipment_id) === String(ship.shipment_id)) it.tracking_no = tracking;
+        else if (String(it.tracking_no || '') === '' && it.shipment_id == null && ship.shipment_id == null) it.tracking_no = tracking;
+      });
+      save(); emit();
+      const label = dispatchChannelLabel(ship) || '쇼핑몰';
+      return {
+        ok: true,
+        status: server ? server.status : 0,
+        code: 'ok',
+        message: server ? server.message : label + ' 발송처리 완료(로컬 모드: 이 브라우저에만 반영)'
+      };
     },
 
     async importShipments(list, batchLabel) {
@@ -558,6 +603,9 @@ export function createLocalStore() {
 /* ---------------- cloud (Supabase) ---------------- */
 
 export function createCloudStore(url, anonKey, opts) {
+  const options = opts || {};
+  const syncUrl = String(options.syncUrl || '').replace(/\/+$/, '');
+  const getToken = typeof options.getToken === 'function' ? options.getToken : null;
   const client = (opts && opts.client) || supabase.createClient(url, anonKey, { auth: { persistSession: false } });
   const listeners = [];
   const data = { products: [], aliases: [], shipments: [], items: [], returns: [] };
@@ -719,6 +767,37 @@ export function createCloudStore(url, anonKey, opts) {
     async deleteAlias(id) {
       await must(client.from('product_aliases').delete().eq('id', id), 'aliases.delete');
       await store.refresh(); emit();
+    },
+
+    /* 송장 등록 및 발송처리 (클라우드 모드)
+       서버(analo-sync) POST /wms/dispatch 가 쇼핑몰 발송처리를 하고 shipments 만 바꿈다.
+       화면은 성공 뒤 Supabase 에서 다시 읽어 '검수 가능' 상태를 보여 준다(재고는 그대로). */
+    async registerDispatch(target, trackingNo) {
+      const ship = resolveShipment(data.shipments, target);
+      if (!ship) return { ok: false, status: 0, code: 'not_found', message: '주문을 찾지 못했습니다' };
+      if (ship.shipment_id == null || ship.shipment_id === '') {
+        return { ok: false, status: 0, code: 'unknown_shipment', message: '이 주문은 아직 서버에 등록되지 않았습니다' };
+      }
+      const tracking = normalizeTrackingInput(trackingNo);
+      if (!isValidTracking(tracking)) {
+        return { ok: false, status: 0, code: 'bad_tracking', message: '송장번호는 숫자 8~14자리입니다' };
+      }
+      let token = '';
+      if (getToken) {
+        try { token = (await getToken()) || ''; } catch (e) { token = ''; }
+      }
+      if (!token) {
+        return { ok: false, status: 401, code: 'unauthorized', message: '로그인이 만료되었습니다. 다시 로그인한 뒤 시도해 주세요' };
+      }
+      const res = await postDispatch({
+        syncUrl: syncUrl,
+        token: token,
+        shipmentId: ship.shipment_id,
+        trackingNo: tracking
+      });
+      if (!res.ok) return res;
+      await store.refresh(); emit();
+      return res;
     },
 
     async importShipments(list, batchLabel) {

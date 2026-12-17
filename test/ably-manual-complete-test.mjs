@@ -208,7 +208,7 @@ check(errCode === 'MISSING_RPC' && /010/.test(errMsg), '클라우드: 010 전 DB
   check(appSrc.includes('isAblyManualOrder') && appSrc.includes("from './lib/active.js"), 'app.js: active.js 의 isAblyManualOrder import');
   check(appSrc.includes('function trackingText(ship)'), 'app.js: trackingText 표시 함수');
   check(appSrc.includes("if (isAblyManualOrder(ship)) return '에이블리';"), "app.js: 에이블리 수동 주문은 송장번호 자리에 '에이블리'");
-  check(appSrc.includes("return '<span class=\"olrow-notrack\">' + esc(isAblyManualOrder(s) ? '에이블리' : '송장 미발급') + '</span>';"),
+  check(/isAblyManualOrder\(s\) \? '에이블리'/.test(appSrc) && appSrc.includes('olrow-notrack'),
     "app.js: 목록 행 송장번호 자리에 '에이블리' 표시");
   check(appSrc.includes("'<span class=\"tracking mono' + (noTrack ? ' notrack' : '') + '\">' + esc(trackingText(ship)) + '</span>'"),
     'app.js: 상세 티켓 송장번호 자리에 trackingText(에이블리) 표시');

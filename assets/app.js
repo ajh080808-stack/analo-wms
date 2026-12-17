@@ -1,28 +1,31 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217i';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217i';
-import { readFile } from './lib/import.js?v=20261217i';
-import { createLabelPrinter } from './lib/labels.js?v=20261217i';
-import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder, isAblyPackingReady, isAblyPackingWaiting, isAblyTrackingIssued, needsTracking } from './lib/active.js?v=20261217i';
-import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217i';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217j';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217j';
+import { readFile } from './lib/import.js?v=20261217j';
+import { createLabelPrinter } from './lib/labels.js?v=20261217j';
+import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder, isAblyPackingReady, isAblyPackingWaiting, isAblyTrackingIssued, needsTracking } from './lib/active.js?v=20261217j';
+import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217j';
 import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
-} from './lib/stockexcel.js?v=20261217i';
-import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217i';
-import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217i';
-import { buildLogenRows, buildLogenWorkbook, logenFileName, logenTargets, pruneLogenSelection, isLogenTarget } from './lib/logenexcel.js?v=20261217i';
-import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217i';
+} from './lib/stockexcel.js?v=20261217j';
+import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217j';
+import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217j';
+import {
+  canDispatch, dispatchChannelLabel, dispatchPlatform, isValidTracking, normalizeTrackingInput
+} from './lib/dispatch.js?v=20261217j';
+import { buildLogenRows, buildLogenWorkbook, logenFileName, logenTargets, pruneLogenSelection, isLogenTarget } from './lib/logenexcel.js?v=20261217j';
+import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217j';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
-} from './lib/auth.js?v=20261217i';
+} from './lib/auth.js?v=20261217j';
 import {
   botSettingsWithDefaults, botActionLabel, botResultLabel, botResultKind, botOrderTail,
   botSummary, countTodayBotActions, sortBotLogsDesc, maxBotLogId, maxShipmentId,
   pickFreshBotLogs, pickFreshShipments, buildBotNotifications, buildShipmentNotification
-} from './lib/bot.js?v=20261217i';
+} from './lib/bot.js?v=20261217j';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -116,7 +119,13 @@ let cfg = (() => {
      예전 버전이 브라우저에 저장해 둔 값은 읽지 않고 한 번 지웁니다. */
   try { localStorage.removeItem(CFG_KEY); } catch (e) {}
   const builtin = window.ANALO_CONFIG || {};
-  return { url: builtin.url || '', key: builtin.key || '', batch: builtin.batch || '' };
+  return {
+    url: builtin.url || '',
+    key: builtin.key || '',
+    batch: builtin.batch || '',
+    /* 송장 등록 및 발송처리 API 서버(analo-sync). 비어 있으면 로컬 모드로만 동작한다. */
+    syncUrl: builtin.syncUrl || ''
+  };
 })();
 const defaultSettings = {
   sound: true,
@@ -152,6 +161,9 @@ const ST = {
   listSort: 'old',
   logenPicked: new Set((() => { const v = readJson(LOGEN_PICK_KEY, []); return Array.isArray(v) ? v : []; })()),   // 로젠 엑셀에 선택한 송장 키(shipmentKey)
   scanMiss: null,         // 목록에 없는 송장을 스캔했을 때의 인라인 안내
+  dispatchBusy: false,    // 송장 등록 및 발송처리 진행 중
+  dispatchError: '',      // 발송처리 실패 사유(티켓 안 빨간 안내)
+  dispatchValue: '',      // 입력 중인 송장번호(재렌더에도 유지)
   day: kstDateKey(),       // 출고 목록 기준일 (한국 시간)
   batch: '',
   stockSearch: '',
@@ -389,10 +401,21 @@ function confirmModal(opts) {
 /* ---------------- 데이터 ---------------- */
 
 function makeStore() {
+  const syncUrl = (cfg && cfg.syncUrl) || '';
   if (cfg && cfg.url && cfg.key && window.supabase) {
-    return createCloudStore(cfg.url, cfg.key, { client: ST.client });
+    return createCloudStore(cfg.url, cfg.key, {
+      client: ST.client,
+      syncUrl: syncUrl,
+      getToken: async () => {
+        if (!ST.client) return '';
+        try {
+          const res = await ST.client.auth.getSession();
+          return (res && res.data && res.data.session && res.data.session.access_token) || '';
+        } catch (e) { return ''; }
+      }
+    });
   }
-  return createLocalStore();
+  return createLocalStore({ syncUrl: syncUrl });
 }
 
 function applySnapshot(snap) {
@@ -1341,7 +1364,11 @@ function shortDate(value) {
 
 function trackingHtml(s) {
   if (isTrackingMissing(s)) {
-    return '<span class="olrow-notrack">' + esc(isAblyManualOrder(s) ? '에이블리' : '송장 미발급') + '</span>';
+    const dispatchable = !!dispatchPlatform(s) && !isAblyManualOrder(s) && can('can_outbound');
+    const label = isAblyManualOrder(s) ? '에이블리' : (dispatchable ? '송장 등록' : '송장 미발급');
+    return '<span class="olrow-notrack' + (dispatchable ? ' dispatch' : '') + '"' +
+      (dispatchable ? ' title="티켓에서 로젠 송장번호를 입력하면 쇼핑몰에 바로 발송처리됩니다"' : '') + '>' +
+      esc(label) + '</span>';
   }
   const t = String(shipLabel(s));
   const tail = t.match(/(\d{4})$/);
@@ -1494,6 +1521,36 @@ function ticketEmptyHtml() {
   '</div></div>';
 }
 
+/* 송장 등록 및 발송처리 입력칸 (네이버·카페24 '송장 대기' 티켓)
+   · 바코드 스캐너는 숫자를 타이핑하고 Enter 를 보낸다 → Enter 로 바로 제출.
+   · 실패하면 빨간 안내를 띄우고 상태(송장 대기)를 바꾸지 않는다. 입력값은 유지. */
+function dispatchPanelHtml(ship) {
+  const label = dispatchChannelLabel(ship) || '쇼핑몰';
+  const busy = ST.dispatchBusy;
+  return '<div class="dispatch-panel' + (busy ? ' busy' : '') + '">' +
+    '<div class="dispatch-text">' +
+      '<b>' + esc(label) + ' 발송처리</b>' +
+      '<span>로젠 송장번호를 입력하거나 바코드를 찍으세요. 등록하면 ' + esc(label) +
+        '에 바로 발송처리되고 이 주문은 <b>검수 가능</b>으로 넘어갑니다. 재고는 그대로입니다.</span>' +
+    '</div>' +
+    '<div class="dispatch-row">' +
+      '<input class="input mono" data-dispatch-tracking type="text" inputmode="numeric" autocomplete="off" spellcheck="false"' +
+        ' placeholder="로젠 송장번호 (숫자 8~14자리)" aria-label="로젠 송장번호" value="' + esc(ST.dispatchValue || '') + '"' +
+        (busy ? ' disabled' : '') + ' />' +
+      '<button class="btn small primary" data-act="dispatch" type="button"' + (busy ? ' disabled' : '') + '>' +
+        (busy ? '발송처리 중…' : '송장 등록 및 발송처리') + '</button>' +
+    '</div>' +
+    (ST.dispatchError ? '<div class="dispatch-error" role="alert">' + esc(ST.dispatchError) + '</div>' : '') +
+  '</div>';
+}
+
+function focusDispatchInput() {
+  const el = $('[data-dispatch-tracking]');
+  if (!el) return false;
+  try { el.focus({ preventScroll: true }); el.select(); } catch (e) {}
+  return true;
+}
+
 function renderTicket() {
   const wrap = $('#ticketWrap');
   if (!wrap) return;
@@ -1514,6 +1571,7 @@ function renderTicket() {
   const ablyPackingReady = isAblyPackingReady(ship);
   const ablyPackingWait = isAblyPackingWaiting(ship);
   const waitingTrack = needsTracking(ship);
+  const dispatchable = canDispatch(ship, can('can_outbound'));
   const doneShip = String(ship.status) === 'completed';
   const titleOf = (it) => {
     const product = it.sku ? prodMap.get(it.sku) : null;
@@ -1563,9 +1621,12 @@ function renderTicket() {
         : noTrack
           ? '<div class="ticket-note">' + (ablyManual
               ? '송장번호 없는 에이블리 수동 주문입니다. 로젠 송장을 뽑았으면 포장 대기로 넘기기, 포장까지 끝났으면 수동 출고 완료 (바코드 없이)를 누르세요.'
-              : '송장번호가 아직 없습니다. 송장번호가 등록되면 이 주문을 스캔 검수할 수 있습니다.') + '</div>'
+              : dispatchable
+                ? '아직 송장번호가 없습니다. 아래 칸에 로젠 송장번호를 입력하거나 바코드를 찍으면 쇼핑몰에 바로 발송처리됩니다.'
+                : '송장번호가 아직 없습니다. 송장번호가 등록되면 이 주문을 스캔 검수할 수 있습니다.') + '</div>'
           : '') +
     '</div>' +
+    (dispatchable ? dispatchPanelHtml(ship) : '') +
     '<ul class="items">' + rows + '</ul>' +
     (ablyPackingWait && can('can_outbound')
       ? '<div class="ably-issue">' +
@@ -1624,8 +1685,14 @@ async function loadShipment(target) {
   ST.current = data;
   ST.lastScan = null;
   ST.scanMiss = null;
+  ST.dispatchError = '';
+  ST.dispatchValue = '';
   renderOutbound();
-  setTimeout(focusScan, 30);
+  /* 송장 대기(네이버·카페24)면 송장번호 입력칸으로, 검수 가능이면 상품 스캔창으로 */
+  setTimeout(() => {
+    if (canDispatch(ST.current && ST.current.shipment, can('can_outbound')) && focusDispatchInput()) return;
+    focusScan();
+  }, 30);
 }
 
 function nextPending() {
@@ -1928,6 +1995,81 @@ async function markAblyTrackingIssued() {
   await reload();
   const fresh = await ST.store.getShipment(ship);
   ST.current = fresh && fresh.shipment ? fresh : null;
+  renderOutbound();
+  setTimeout(focusScan, 40);
+}
+
+/* 송장 등록 및 발송처리 (네이버·카페24)
+   티켓의 입력칸(또는 스캐너 Enter) → 서버 analo-sync POST /wms/dispatch
+   → 서버가 쇼핑몰에 발송처리(송장 등록)하고 shipments.tracking_no / awaiting_tracking 만 바꿈
+   → 화면은 '검수 가능'으로 바뀌고 바로 상품 바코드 검수로 이어진다.
+   실패하면 서버가 준 사유를 티켓 안에 빨갛게 보여 주고 상태는 그대로 둔다. */
+async function registerDispatch() {
+  if (!ST.current) return;
+  if (!requirePerm('can_outbound')) return;
+  if (ST.dispatchBusy) return;
+  const ship = ST.current.shipment;
+  if (!canDispatch(ship, true)) {
+    toast('이미 송장번호가 있는 주문입니다', 'err', 3600);
+    await reload();
+    renderOutbound();
+    return;
+  }
+  const input = $('[data-dispatch-tracking]');
+  const raw = input ? input.value : ST.dispatchValue;
+  const tracking = normalizeTrackingInput(raw);
+  ST.dispatchValue = tracking;
+  if (!isValidTracking(tracking)) {
+    ST.dispatchError = '송장번호는 숫자 8~14자리입니다. 다시 확인해 주세요';
+    renderTicket();
+    focusDispatchInput();
+    sndErr();
+    return;
+  }
+  const label = dispatchChannelLabel(ship) || '쇼핑몰';
+  const ok = await confirmModal({
+    title: label + ' 송장 등록 및 발송처리',
+    sub: (ship.recipient || '수하인 없음') + ' / ' + tracking,
+    message: '이 송장번호로 ' + label + '에 발송처리할까요?',
+    detail: '성공하면 ' + label + ' 주문이 발송중으로 바뀌고 이 주문은 검수 가능으로 넘어갑니다. 재고는 바뀌지 않습니다. 송장번호를 잘못 넣었으면 취소를 누르세요.',
+    okText: '발송처리'
+  });
+  if (!ok) { focusDispatchInput(); return; }
+
+  ST.dispatchBusy = true;
+  ST.dispatchError = '';
+  renderTicket();
+  let res = null;
+  try {
+    res = await ST.store.registerDispatch(ship, tracking);
+  } catch (err) {
+    res = { ok: false, message: (err && err.message) || '발송처리하지 못했습니다' };
+  }
+  ST.dispatchBusy = false;
+
+  if (!res || !res.ok) {
+    const message = (res && res.message) || '발송처리하지 못했습니다';
+    ST.dispatchError = message;
+    ST.dispatchValue = tracking;
+    renderTicket();
+    focusDispatchInput();
+    flashErr('발송처리 실패', message.slice(0, 60));
+    toast(message, 'err', 5600);
+    return;
+  }
+
+  ST.dispatchError = '';
+  ST.dispatchValue = '';
+  const doneMessage = res.message || (label + ' 발송처리 완료! 검수 가능으로 이동했습니다');
+  flash('ok', label + ' 발송처리 완료', (ship.recipient || '') + ' / ' + tracking, 1600);
+  sndOk();
+  buzz(25);
+  toast(doneMessage, 'ok', 4200);
+  ST.listFilter = 'ready';
+  await reload();
+  const fresh = await ST.store.getShipment(ship);
+  ST.current = fresh && fresh.shipment ? fresh : null;
+  ST.lastScan = null;
   renderOutbound();
   setTimeout(focusScan, 40);
 }
@@ -3424,6 +3566,19 @@ function bindGlobal() {
     }
   });
 
+  $('#ticketWrap').addEventListener('keydown', (e) => {
+    const input = e.target.closest('[data-dispatch-tracking]');
+    if (!input) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      registerDispatch();
+    }
+  });
+  $('#ticketWrap').addEventListener('input', (e) => {
+    const input = e.target.closest('[data-dispatch-tracking]');
+    if (input) ST.dispatchValue = input.value;
+  });
+
   $('#ticketWrap').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-act]');
     if (!btn) return;
@@ -3437,6 +3592,7 @@ function bindGlobal() {
     }
     else if (act === 'mcomplete') finishShipmentManual();
     else if (act === 'ably-issue') markAblyTrackingIssued();
+    else if (act === 'dispatch') registerDispatch();
     else if (act === 'goto-settings') setView('settings');
     else if (act === 'retry-store') { initStore(); }
     else if (act === 'clear') {
