@@ -59,6 +59,18 @@ export function isTrackingMissing(shipment) {
   return !TRACKING_RE.test(normalizedTracking(shipment.tracking_no));
 }
 
+/* 송장번호가 아직 없는 에이블리 수동 주문(store_id 가 ABLY% 로 시작).
+   · 목록 행·상세 티켓의 송장번호 자리에 '송장 미발급' 대신 '에이블리' 로 표시한다.
+   · 송장번호 없이 '수동 출고 완료 (바코드 없이)'로 마감할 수 있다(네이버·카페24 등 다른 송장 대기 주문은 기존 규칙 유지).
+   · DB 의 tracking_no 는 NULL · awaiting_tracking = true 로 두고, 출고 완료 때 wms_complete_shipment(마이그레이션 010)가
+     shipment_id 로 찾아 awaiting_tracking = false 로 정리한다. */
+export function isAblyManualOrder(shipment) {
+  if (!shipment) return false;
+  const storeId = String(shipment.store_id == null ? '' : shipment.store_id).trim().toLowerCase();
+  if (!storeId.startsWith('ably')) return false;
+  return isTrackingMissing(shipment);
+}
+
 /* 'today' 오늘 등록 · 'past' 지난 날짜 · 'closed' 목록 마감 · 'untracked' 송장 미등록 */
 export function dayState(shipment, today) {
   const day = today || kstDateKey();

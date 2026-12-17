@@ -1,23 +1,23 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217d';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217d';
-import { readFile } from './lib/import.js?v=20261217d';
-import { createLabelPrinter } from './lib/labels.js?v=20261216j';
-import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing } from './lib/active.js?v=20261216j';
-import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261216j';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217e';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217e';
+import { readFile } from './lib/import.js?v=20261217e';
+import { createLabelPrinter } from './lib/labels.js?v=20261217e';
+import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder } from './lib/active.js?v=20261217e';
+import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217e';
 import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
-} from './lib/stockexcel.js?v=20261216j';
-import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261216j';
-import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217d';
-import { buildLogenRows, buildLogenWorkbook, logenFileName } from './lib/logenexcel.js?v=20261217d';
-import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217d';
+} from './lib/stockexcel.js?v=20261217e';
+import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217e';
+import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217e';
+import { buildLogenRows, buildLogenWorkbook, logenFileName } from './lib/logenexcel.js?v=20261217e';
+import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217e';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
-} from './lib/auth.js?v=20261216j';
+} from './lib/auth.js?v=20261217e';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -40,6 +40,15 @@ function shipLabel(ship) {
   if (!ship) return '';
   return ship.display_key || ship.tracking_no
     || (ship.shipment_id != null ? '미등록-' + ship.shipment_id : '');
+}
+/* 송장번호 자리에 보여 줄 이름.
+   송장번호가 아직 없는 에이블리 수동 주문(store_id ABLY%)은 '송장 미발급' 대신 '에이블리' 로 표시한다.
+   그 밖의 송장 대기 주문은 기존처럼 '송장 미발급', 송장번호가 있으면 그 번호. */
+function trackingText(ship) {
+  if (!ship) return '';
+  if (isAblyManualOrder(ship)) return '에이블리';
+  if (isTrackingMissing(ship)) return '송장 미발급';
+  return shipLabel(ship);
 }
 function todayKey() { return localDateKey(new Date()); }
 function fmtTime(v) {
@@ -925,6 +934,7 @@ function sortOut(list) {
 function matchesQuery(s, q) {
   if (!q) return true;
   if (norm(s.recipient).indexOf(q) !== -1) return true;
+  if (norm(trackingText(s)).indexOf(q) !== -1) return true;
   if (norm(shipLabel(s)).indexOf(q) !== -1) return true;
   if (norm(s.order_no).indexOf(q) !== -1) return true;
   return itemsOf(s).some((i) =>
@@ -989,7 +999,9 @@ function shortDate(value) {
 }
 
 function trackingHtml(s) {
-  if (isTrackingMissing(s)) return '<span class="olrow-notrack">송장 미발급</span>';
+  if (isTrackingMissing(s)) {
+    return '<span class="olrow-notrack">' + esc(isAblyManualOrder(s) ? '에이블리' : '송장 미발급') + '</span>';
+  }
   const t = String(shipLabel(s));
   const tail = t.match(/(\d{4})$/);
   if (!tail) return '<span class="mono">' + esc(t) + '</span>';
@@ -1016,7 +1028,7 @@ function listRowHtml(s, group, active, prodMap) {
     }).join(' / ')
     : '품목 없음';
   return '<div class="olrow ' + group + (active === shipmentKey(s) ? ' active' : '') + '" data-ship="' + esc(shipmentKey(s)) + '"' +
-      ' role="button" tabindex="0" aria-label="' + esc((s.recipient || '수하인 없음') + (chan ? ' ' + chan.label : '') + ' ' + shipLabel(s)) + '">' +
+      ' role="button" tabindex="0" aria-label="' + esc((s.recipient || '수하인 없음') + (chan ? ' ' + chan.label : '') + ' ' + trackingText(s)) + '">' +
     '<div class="olrow-line"><span class="olrow-name">' + esc(s.recipient || '수하인 없음') + '</span>' + channelBadgeHtml(s) + tags.join('') + '</div>' +
     '<div class="olrow-sub">' +
       '<span class="olrow-track">' + trackingHtml(s) + (group === 'past' ? ' <span class="olrow-date">' + esc(shortDate(s.created_at)) + '</span>' : '') + '</span>' +
@@ -1105,7 +1117,7 @@ function recentDoneHtml(g) {
   if (!rows.length) return '';
   return '<div class="recent-done"><div class="recent-done-head">최근 검수 완료</div>' +
     rows.map((s) => '<div class="recent-done-row"><span>' + esc(s.recipient || '수하인 없음') + '</span>' +
-      '<span class="mono dim">' + esc(shipLabel(s)) + '</span>' +
+      '<span class="mono dim">' + esc(trackingText(s)) + '</span>' +
       '<span class="dim small">' + esc(fmtTime(s.completed_at || s.created_at)) + '</span></div>').join('') +
     '</div>';
 }
@@ -1148,6 +1160,7 @@ function renderTicket() {
   const prodMap = productsById();
   const unmapped = items.filter((i) => !i.sku).length;
   const noTrack = isTrackingMissing(ship);
+  const ablyManual = isAblyManualOrder(ship);
   const doneShip = String(ship.status) === 'completed';
   const titleOf = (it) => {
     const product = it.sku ? prodMap.get(it.sku) : null;
@@ -1187,12 +1200,16 @@ function renderTicket() {
     '<div class="ticket-head">' +
       '<div class="ticket-recipient">' + esc(ship.recipient || '수하인 없음') + '</div>' +
       '<div class="ticket-meta">' +
-        '<span class="tracking mono' + (noTrack ? ' notrack' : '') + '">' + esc(noTrack ? '송장 미발급' : shipLabel(ship)) + '</span>' +
+        '<span class="tracking mono' + (noTrack ? ' notrack' : '') + '">' + esc(trackingText(ship)) + '</span>' +
         '<span>품목 ' + items.length + '건</span>' +
         '<span>총 ' + totalRequired + '개</span>' +
         (ship.order_no ? '<span>주문 ' + esc(ship.order_no) + '</span>' : '') +
       '</div>' +
-      (noTrack ? '<div class="ticket-note">송장번호가 아직 없습니다. 송장번호가 등록되면 이 주문을 스캔 검수할 수 있습니다.</div>' : '') +
+      (noTrack
+        ? '<div class="ticket-note">' + (ablyManual
+            ? '송장번호 없는 에이블리 수동 주문입니다. 아래 수동 출고 완료 (바코드 없이)로 바로 출고할 수 있습니다.'
+            : '송장번호가 아직 없습니다. 송장번호가 등록되면 이 주문을 스캔 검수할 수 있습니다.') + '</div>'
+        : '') +
     '</div>' +
     '<ul class="items">' + rows + '</ul>' +
     '<div class="ticket-actions">' +
@@ -1201,7 +1218,7 @@ function renderTicket() {
         : '<button class="btn small" data-act="undo"' + (ST.lastScan ? '' : ' disabled') + '>직전 스캔 취소</button>' +
           '<button class="btn small" data-act="manual">수량 직접 입력</button>' +
           (unmapped ? '<button class="btn small" data-act="map">상품 미연결 연결 (' + unmapped + ')</button>' : '') +
-          (!noTrack && can('can_outbound')
+          ((!noTrack || ablyManual) && can('can_outbound')
             ? '<button class="btn small primary" data-act="mcomplete" type="button">수동 출고 완료 (바코드 없이)</button>'
             : '')) +
       '<button class="btn small ghost" data-act="clear">목록으로</button>' +
@@ -1420,12 +1437,14 @@ async function finishShipment() {
 /* 수동 출고 완료 (바코드 없이)
    바코드를 찍을 수 없는 날, 눈으로 확인한 사람이 버튼 한 번으로 출고를 끝낸다.
    품목 수량을 필요 수량까지 채운 뒤 기존 출고 확정(wms_complete_shipment)과 같은 경로로 정산한다.
-   송장번호가 없는 주문은 대상이 아니고(버튼도 뜨지 않는다), 실제 차감은 DB 함수가 한다. */
+   송장번호가 없는 주문은 대상이 아니고(버튼도 뜨지 않는다) 단, 에이블리 수동 주문(ABLY%)만 예외로
+   송장번호 없이 완료할 수 있다. 실제 차감은 DB 함수가 한다. */
 async function finishShipmentManual() {
   if (!ST.current) return;
   if (!requirePerm('can_outbound')) return;
   const ship = ST.current.shipment;
-  if (isTrackingMissing(ship)) {
+  const ablyManual = isAblyManualOrder(ship);
+  if (isTrackingMissing(ship) && !ablyManual) {
     scanError('송장번호가 아직 없습니다', '송장번호가 등록되면 출고 확정할 수 있습니다');
     return;
   }
@@ -1433,6 +1452,7 @@ async function finishShipmentManual() {
     toast('이미 출고 완료된 송장입니다', 'err', 3600);
     return;
   }
+  const shipName = ablyManual ? '에이블리' : shipLabel(ship);
   const items = ST.current.items || [];
   const totalRequired = items.reduce((a, b) => a + Number(b.required_qty || 0), 0);
   const unmapped = items.filter((i) => !i.sku).length;
@@ -1441,8 +1461,10 @@ async function finishShipmentManual() {
 
   const ok = await confirmModal({
     title: '수동 출고 완료',
-    sub: (ship.recipient || '수하인 없음') + ' / ' + shipLabel(ship),
-    message: '바코드 스캔 없이 눈으로 확인 후 출고 완료 처리할까요? 실물 재고에서 차감됩니다.',
+    sub: (ship.recipient || '수하인 없음') + ' / ' + shipName,
+    message: ablyManual
+      ? '바코드 스캔 없이 눈으로 확인 후 출고 완료 처리할까요? 주문 등록 때 잡아 둔 재고를 실물 출고로 정산합니다(재고는 더 빠지지 않습니다).'
+      : '바코드 스캔 없이 눈으로 확인 후 출고 완료 처리할까요? 실물 재고에서 차감됩니다.',
     detail: detail,
     okText: '출고 완료'
   });
@@ -1473,7 +1495,7 @@ async function finishShipmentManual() {
     return;
   }
 
-  flash('ok', '수동 출고 완료', (ship.recipient || '') + ' / ' + shipLabel(ship) + ' / 재고 차감 완료', 1600);
+  flash('ok', '수동 출고 완료', (ship.recipient || '') + ' / ' + shipName + (ablyManual ? ' / 출고 완료' : ' / 재고 차감 완료'), 1600);
   sndComplete();
   buzz([30, 40, 30]);
   ST.current = null;

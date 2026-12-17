@@ -3,6 +3,8 @@
    - cloud: Supabase(실시간) 모드, 같은 인터페이스
    화면 코드는 어느 모드인지 몰라도 되게 맞춰 둔다. */
 
+import { isAblyManualOrder } from './active.js';
+
 const KEY = 'analo.wms.v1';
 
 function nowIso() { return new Date().toISOString(); }
@@ -241,6 +243,9 @@ export function createLocalStore() {
       const ship = resolveShipment(db.shipments, target);
       if (!ship) return { ok: false, error: 'unknown_tracking' };
       if (ship.status === 'completed') return { ok: false, error: 'already_completed' };
+      /* 송장번호 없는 에이블리 수동 주문은 등록(registerManualOrder) 때 이미 재고에서 빠졌다.
+         출고 완료 때 다시 빼면 이중 차감이므로 상태·기록만 정리한다. */
+      const ablyManual = isAblyManualOrder(ship);
       const items = db.items.filter((i) => itemBelongsToShipment(i, ship));
       const tracking = ship.tracking_no == null ? '' : ship.tracking_no;
       const bySku = new Map();
@@ -253,8 +258,10 @@ export function createLocalStore() {
       bySku.forEach((v, sku) => {
         const product = db.products.find((p) => p.sku === sku);
         if (!product) return;
-        product.stock = (product.stock || 0) - v.qty;
-        product.updated_at = nowIso();
+        if (!ablyManual) {
+          product.stock = (product.stock || 0) - v.qty;
+          product.updated_at = nowIso();
+        }
         db.logs.push({
           id: ++db.seq.log, type: 'OUT', tracking_no: tracking, recipient: ship.recipient,
           sku: sku, product_name: product.name, qty_change: -v.qty, stock_after: product.stock,
@@ -262,18 +269,21 @@ export function createLocalStore() {
         });
       });
       ship.status = 'completed';
+      ship.awaiting_tracking = false;
       ship.completed_at = nowIso();
       save(); emit();
-      return { ok: true, tracking_no: tracking };
+      return { ok: true, tracking_no: tracking, shipment_id: ship.shipment_id };
     },
 
     /* 수동 출고 완료 (바코드 없이)
        바코드를 찍을 수 없는 날, 눈으로 확인한 사람이 버튼 한 번으로 끝낼 수 있게 한다.
-       품목 수량을 필요 수량까지 채운 뒤 기존 출고 확정과 같은 경로로 상태·재고를 정산한다. */
+       품목 수량을 필요 수량까지 채운 뒤 기존 출고 확정과 같은 경로로 상태·재고를 정산한다.
+       송장번호 없는 에이블리 수동 주문(ABLY%)도 송장번호 없이 완료할 수 있다. */
     async completeShipmentManual(target) {
       const ship = resolveShipment(db.shipments, target);
       if (!ship) return { ok: false, error: 'unknown_tracking' };
-      if (ship.tracking_no == null || ship.tracking_no === '') return { ok: false, error: 'tracking_missing' };
+      const noTracking = ship.tracking_no == null || ship.tracking_no === '';
+      if (noTracking && !isAblyManualOrder(ship)) return { ok: false, error: 'tracking_missing' };
       if (ship.status === 'completed') return { ok: false, error: 'already_completed' };
       db.items.forEach((i) => {
         if (!itemBelongsToShipment(i, ship)) return;
@@ -710,12 +720,36 @@ export function createCloudStore(url, anonKey, opts) {
     /* 수동 출고 완료 (바코드 없이)
        스캔한 품목이 없어도 된다. 아직 덜 채워진 품목 수량을 필요 수량까지 채운 뒤
        기존 wms_complete_shipment 한 번으로 예약 해제와 실물 재고 차감, 채널 재고 푸시까지 끝낸다.
-       송장번호가 없는(미등록) 주문은 RPC 가 찾지 못하므로 호출하지 않는다. */
+       송장번호 없는(미등록) 주문은 RPC 가 tracking_no 로는 찾지 못하므로 호출하지 않는다.
+       단, 에이블리 수동 주문(ABLY% · tracking_no NULL)은 shipment_id 로 wms_complete_shipment 를 불러
+       송장번호 없이도 완료한다(마이그레이션 010). */
     async completeShipmentManual(target) {
       const ship = resolveShipment(data.shipments, target);
       if (!ship) return { ok: false, error: 'unknown_tracking' };
-      if (ship.tracking_no == null || ship.tracking_no === '') return { ok: false, error: 'tracking_missing' };
+      const ablyManual = isAblyManualOrder(ship);
+      const noTracking = ship.tracking_no == null || ship.tracking_no === '';
+      if (noTracking && !ablyManual) return { ok: false, error: 'tracking_missing' };
       if (String(ship.status) === 'completed') return { ok: false, error: 'already_completed' };
+
+      if (ablyManual) {
+        /* wms_set_item_qty 는 tracking_no 로 품목을 찾아 p_tracking 이 NULL 이면 쓸 수 없다.
+           DB 함수 wms_complete_shipment(p_tracking => NULL, p_shipment_id => ...) 가 한 트랜잭션으로
+           품목 수량 채움(scanned_qty = required_qty) + 실물 −qty · 예약 −qty(가용 재고 그대로 = 이중 차감 없음)
+           + 출고 완료(status completed, awaiting_tracking false)를 처리한다. */
+        const res = await client.rpc('wms_complete_shipment', { p_shipment_id: Number(ship.shipment_id) });
+        if (res.error) {
+          if (missingFunction(res.error)) {
+            const err = new Error('서버에 에이블리 수동 출고 완료 기능(마이그레이션 010)이 아직 적용되지 않았습니다.');
+            err.code = 'MISSING_RPC';
+            throw err;
+          }
+          const err = new Error(res.error.message || '출고를 완료하지 못했습니다');
+          err.code = res.error.code;
+          throw err;
+        }
+        await store.refresh(); emit();
+        return res.data || { ok: true };
+      }
 
       const items = data.items.filter((i) => itemBelongsToShipment(i, ship));
       for (let i = 0; i < items.length; i++) {

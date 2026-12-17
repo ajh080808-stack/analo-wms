@@ -104,6 +104,8 @@ analo(ANALO)의 바코드 입출고 및 오배송 방지 검수 시스템. 로�
   - **등록하고 재고 N 빼기** → DB 함수 `wms_register_manual_order`(마이그레이션 009)가 한 트랜잭션으로 `shipments`(store_id `ABLY_MANUAL`, source_mode `MANUAL`, tracking_no NULL, awaiting_tracking true, status `pending`), `shipment_items`(재고 이름, 수량 N), `shipment_order_links` 를 만들고 재고를 예약합니다. 목록에 **에이블리 핑크 배지 + 송장 대기** 로 바로 뜨고 `로젠 엑셀 받기 (N건)` 대상에 포함됩니다.
   - 재고는 `inventory_balances.reserved_qty +N` 예약, `products.stock = greatest(0, physical_qty − reserved_qty)` 가용 미러로 다시 계산하고, 같은 SKU 가 네이버·카페24 목록에 있으면 `stock_sync_outbox` 에 즉시 적재(`wms_sync_force_push_sku`)해 analo-sync 가 1분 안에 채널 재고를 줄입니다(채널 버퍼·보호선 적용).
   - 같은 주문번호를 두 번 넣으면 `duplicate_order` 로 거절해 재고가 두 번 빠지지 않습니다(ABLY* 매장·주문번호 부분 유니크 인덱스로도 막음). 나중에 송장번호가 붙어 수동 출고 완료·바코드 스캔으로 `wms_complete_shipment` 가 돌면 실물 −N, 예약 −min(예약, N) 로 함께 빠져 가용 재고는 그대로입니다(이중 차감 없음).
+  - **송장번호 자리 표시**: `store_id` 가 `ABLY%` 로 시작하고 `tracking_no` 가 비어 있는 에이블리 수동 주문은 출고 목록 행과 상세 티켓의 송장번호 자리에 `송장 미발급` 대신 **`에이블리`** 로 표시합니다. DB 의 `tracking_no` 는 여전히 NULL(`awaiting_tracking = true`)이라 `로젠 엑셀 받기 (N건)` 대상에 그대로 포함되고, 출고 완료(`status = 'completed'`)되면 빠집니다.
+  - **송장번호 없이 수동 출고 완료**: 에이블리 수동 주문은 송장번호가 비어 있어도 상세 티켓에 **`수동 출고 완료 (바코드 없이)`** 버튼이 뜨고 실행됩니다(네이버·카페24 등 다른 `송장 대기` 주문은 기존처럼 버튼이 뜨지 않습니다). DB 함수 `wms_complete_shipment(p_tracking, p_shipment_id)`(마이그레이션 010)가 `shipment_id` 로 찾아 품목 수량 채움(`scanned_qty = required_qty`) → 실물 −N · 예약 −N(`products.stock` 가용 재고 그대로 = 이중 차감 없음) → `status = 'completed'`, `awaiting_tracking = false` 로 마감합니다.
   - 출고 검수 권한(`can_outbound`)이 있는 로그인 계정만 실행할 수 있고 anon 은 실행권한이 없습니다. 파서·매칭은 `assets/lib/ably.js`.
 - **반품 완료 확인 대기 (출고 검수 맨 위)**: 이미 나간 주문이 **반품 완료**(네이버 `RETURNED`, 카페24 `R40`)로 들어오면 재고를 자동으로 올리지 않고 이 자리에 쌓입니다. 반품 완료일(한국 시간)·채널·주문자·기종/색상/용량(SKU)·수량이 보이고, `양품 (재고 +1)` 또는 `파손·폐기 (유지)`를 고르면 그때 재고가 움직입니다. 대기 건이 0건이면 이 칸은 숨습니다.
   - `양품`: 출고 때 빠진 실물을 그대로 +1 하고, 그 SKU 의 재고를 네이버·카페24에 즉시 다시 밀어 넣습니다.
@@ -156,6 +158,7 @@ analo(ANALO)의 바코드 입출고 및 오배송 방지 검수 시스템. 로�
 ```bash
 node test/ably-parse-test.mjs            # 에이블리 주문서 파서·SKU 매칭(실제 예시 + 변형)
 node test/ably-register-test.mjs         # 에이블리 주문 등록 배선(로컬/클라우드·RPC 인자)
+node test/ably-manual-complete-test.mjs  # 에이블리 송장번호 '에이블리' 표시·송장 없이 수동 출고 완료
 node test/return-queue-test.mjs          # 반품 확인 대기 배선(클라우드/로컬)
 node test/logenexcel-test.mjs           # 로젠 일괄등록 엑셀(송장 대기만 추출·11열·'010' 문자열)
 node test/manual-complete-test.mjs       # 수동 출고 완료
@@ -164,7 +167,7 @@ node test/stock-order-test.mjs           # 재고 정렬 순서·이름 형식·
 node test/parse-test.mjs '경로/출력완료 (N)건.xlsx'   # 명세 파서(엑셀 파일 필요)
 ```
 
-DB 마이그레이션은 `supabase/migrations/` 순서대로 적용합니다(`005_return_review_queue.sql` = 반품 확인 대기 표·RPC, `006_products_stock_mirror_available.sql` = `products.stock` 가용 재고 미러링, `007_shipment_logen_fields.sql` = 로젠 엑셀용 `recipient_address`·`shipping_memo` 컬럼과 업서트 함수 교체, `008_shipment_recipient_phone.sql` = 로젠 엑셀 E열 `recipient_phone` 컬럼과 업서트 함수 저장, `009_manual_ably_order.sql` = 에이블리 주문 붙여넣기 등록 함수 `wms_register_manual_order` 와 ABLY 수동 주문 중복 방지 인덱스).
+DB 마이그레이션은 `supabase/migrations/` 순서대로 적용합니다(`005_return_review_queue.sql` = 반품 확인 대기 표·RPC, `006_products_stock_mirror_available.sql` = `products.stock` 가용 재고 미러링, `007_shipment_logen_fields.sql` = 로젠 엑셀용 `recipient_address`·`shipping_memo` 컬럼과 업서트 함수 교체, `008_shipment_recipient_phone.sql` = 로젠 엑셀 E열 `recipient_phone` 컬럼과 업서트 함수 저장, `009_manual_ably_order.sql` = 에이블리 주문 붙여넣기 등록 함수 `wms_register_manual_order` 와 ABLY 수동 주문 중복 방지 인덱스, `010_ably_manual_complete_shipment.sql` = 송장번호 없는 에이블리 수동 주문을 `p_shipment_id` 로 완료하는 `wms_complete_shipment(p_tracking, p_shipment_id)`).
 서버(`analo-sync`)가 이 표에 반품 완료를 적재하고, 이 화면이 `wms_resolve_return` 으로 처리합니다.
 
 ## 파일 구성
@@ -192,6 +195,7 @@ supabase/migrations/006_products_stock_mirror_available.sql  products.stock = �
 supabase/migrations/007_shipment_logen_fields.sql  로젠 엑셀용 수하인 주소·배송메세지 컬럼
 supabase/migrations/008_shipment_recipient_phone.sql  로젠 엑셀 E열 수하인 핸드폰번호 컬럼
 supabase/migrations/009_manual_ably_order.sql  에이블리 주문 붙여넣기 등록 RPC(재고 예약 + outbox 즉시 적재)
+supabase/migrations/010_ably_manual_complete_shipment.sql  송장번호 없는 에이블리 수동 주문 완료 지원(wms_complete_shipment 확장)
 ```
 
 ## 스캔 입력이 한글일 때
