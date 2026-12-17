@@ -1648,7 +1648,7 @@ body.auth-locked { background: #0e1419; }
 .tt-empty { color: var(--muted); font-size: 12.5px; text-align: center; padding: 18px 10px; line-height: 1.6; }
 
 /* 새 톡톡 문의 배너: 확인 전까지 사라지지 않는다 */
-.talk-alert { position: fixed; left: 50%; top: 74px; transform: translateX(-50%); width: min(560px, calc(100% - 20px)); z-index: 788; }
+.talk-alert { position: fixed; left: 50%; top: 104px; transform: translateX(-50%); width: min(560px, calc(100% - 20px)); z-index: 788; }
 .talk-alert[hidden] { display: none; }
 .talk-alert-card { background: #12325f; border: 2px solid #5b8bff; border-radius: 10px; box-shadow: 0 16px 40px rgba(10, 25, 50, 0.34); overflow: hidden; animation: salePop 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.2); }
 .talk-alert-head { display: flex; align-items: center; gap: 10px; padding: 11px 14px 8px; }
@@ -1658,9 +1658,9 @@ body.auth-locked { background: #0e1419; }
 .talk-alert-rows { display: flex; flex-direction: column; gap: 5px; padding: 0 10px 10px; max-height: min(40vh, 340px); overflow-y: auto; }
 .talk-alert-row { background: #fff; border-radius: 6px; border-left: 4px solid #5b8bff; padding: 7px 10px; cursor: pointer; }
 .talk-alert-main { display: flex; align-items: center; gap: 6px; }
-.talk-alert-main b { font-size: 13px; }
-.talk-alert-kind { font-size: 10.5px; font-weight: 700; color: var(--blue-ink); background: #eef2fd; border-radius: 3px; padding: 0 5px; }
-.talk-alert-at { margin-left: auto; font-size: 11px; color: var(--muted); }
+.talk-alert-main b { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.talk-alert-kind { font-size: 10.5px; font-weight: 700; color: var(--blue-ink); background: #eef2fd; border-radius: 3px; padding: 0 5px; white-space: nowrap; }
+.talk-alert-at { margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; }
 .talk-alert-preview { font-size: 12px; color: var(--ink-2); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (max-width: 1100px) {
@@ -1679,7 +1679,7 @@ body.auth-locked { background: #0e1419; }
   .tt-msgs { max-height: min(40vh, 320px); }
   .tt-msg { max-width: 88%; }
   .tt-side-body { display: block; }
-  .talk-alert { top: 62px; }
+  .talk-alert { top: 64px; }
   .talk-alert-title { font-size: 17px; }
 }
 
