@@ -1433,3 +1433,116 @@ body.auth-locked { background: #0e1419; }
   .bot-log-row { flex-wrap: wrap; gap: 4px 6px; }
   .bot-log-main { flex-basis: 100%; white-space: normal; word-break: break-all; }
 }
+
+/* ---------------- 🎉 팔렸습니다! 알림 (확인 전까지 안 사라짐) ----------------
+   새 주문이 들어오면 화면 위에 크게 띄우고, [확인]·[모두 확인]을 누르기 전에는 지우지 않는다.
+   자동으로 사라지는 타이머 없음. 모달(800)·카메라(1000)보다는 아래, 상단 바(60)보다는 위. */
+.sale-alert {
+  position: fixed;
+  left: 50%;
+  top: 10px;
+  transform: translateX(-50%);
+  width: min(600px, calc(100% - 20px));
+  z-index: 790;
+  pointer-events: none;
+}
+.sale-alert[hidden] { display: none; }
+.sale-card {
+  pointer-events: auto;
+  background: #0b7a43;
+  border: 2px solid #34d07f;
+  border-radius: 10px;
+  box-shadow: 0 18px 46px rgba(10, 30, 20, 0.38), 0 2px 0 rgba(255, 255, 255, 0.18) inset;
+  overflow: hidden;
+  animation: salePop 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+.sale-card.calm { background: #1b3f8f; border-color: #6f9bff; }
+@keyframes salePop {
+  from { transform: translateY(-12px) scale(0.97); opacity: 0; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+.sale-head { display: flex; align-items: center; gap: 10px; padding: 13px 16px 10px; }
+.sale-head-text { min-width: 0; }
+.sale-title { font-size: 30px; font-weight: 900; letter-spacing: -0.04em; line-height: 1.08; color: #fff; }
+.sale-sub { font-size: 12.5px; color: rgba(255, 255, 255, 0.86); margin-top: 3px; }
+.sale-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: min(46vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.sale-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #fff;
+  border-radius: 7px;
+  border-left: 5px solid #0b7a43;
+  padding: 9px 11px;
+  min-width: 0;
+}
+.sale-row.cancel { border-left-color: #1a4ed8; }
+.sale-row.skip { border-left-color: #b57a12; background: #fffaf0; }
+.sale-row.failed { border-left-color: #b42318; background: #fff5f4; }
+.sale-row-body { min-width: 0; flex: 1 1 auto; }
+.sale-row-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sale-kind {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #e6f7ee;
+  color: #0a6b3b;
+  border: 1px solid #b9e5cc;
+}
+.sale-kind.cancel { background: #e9effd; color: var(--blue-ink); border-color: #c3d2f8; }
+.sale-kind.skip { background: var(--warn-soft); color: var(--warn); border-color: #e6cf95; }
+.sale-kind.failed { background: var(--err-soft); color: var(--err); border-color: #f0b4ad; }
+.sale-qty { font-family: var(--mono); font-size: 11.5px; font-weight: 700; color: #0a6b3b; background: #eef8f2; border-radius: 999px; padding: 1px 8px; }
+.sale-at { margin-left: auto; font-size: 11px; color: var(--muted); }
+.sale-row-item { font-size: 17px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.22; margin-top: 3px; word-break: keep-all; overflow-wrap: anywhere; }
+.sale-row-sub { font-size: 12px; color: var(--ink-2); margin-top: 2px; word-break: keep-all; overflow-wrap: anywhere; }
+.sale-row-note { font-size: 11.5px; color: var(--muted); margin-top: 3px; word-break: keep-all; overflow-wrap: anywhere; }
+.sale-ack { flex: 0 0 auto; min-width: 56px; height: 34px; }
+.sale-foot { display: flex; align-items: center; gap: 10px; padding: 10px 12px 12px; }
+.sale-foot-note { font-size: 11.5px; color: rgba(255, 255, 255, 0.8); flex: 1 1 auto; }
+.sale-ack-all {
+  flex: 0 0 auto;
+  background: #fff;
+  color: #0a6b3b;
+  border: 1px solid #fff;
+  font-weight: 800;
+  height: 38px;
+  padding: 0 16px;
+}
+.sale-ack-all:hover { background: #eef8f2; }
+.sale-card.calm .sale-ack-all { color: var(--blue-ink); }
+
+/* 발송처리 거절(취소·반품·클레임) 빨간 경고 */
+.refuse-warn { border: 2px solid #f0b4ad; background: #fff5f4; border-radius: 8px; padding: 14px 14px 12px; }
+.refuse-big { font-size: 22px; font-weight: 900; letter-spacing: -0.03em; color: #b42318; line-height: 1.2; }
+.refuse-detail { margin: 8px 0 0; font-size: 13px; color: var(--ink-2); line-height: 1.5; }
+.refuse-server { margin-top: 10px; padding-top: 9px; border-top: 1px dashed #f0b4ad; font-size: 11.5px; color: var(--muted); word-break: break-all; }
+
+@media (max-width: 640px) {
+  .sale-alert { top: 6px; width: calc(100% - 12px); }
+  .sale-head { padding: 10px 12px 8px; }
+  .sale-title { font-size: 23px; }
+  .sale-sub { font-size: 11.5px; }
+  .sale-rows { max-height: min(40vh, 340px); padding: 0 8px; }
+  .sale-row { padding: 8px 9px; gap: 8px; }
+  .sale-row-item { font-size: 15px; }
+  .sale-foot { padding: 8px 8px 10px; }
+  .sale-foot-note { display: none; }
+  .sale-ack-all { width: 100%; }
+  .refuse-big { font-size: 19px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sale-card { animation: none; }
+}

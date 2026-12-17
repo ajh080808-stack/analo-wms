@@ -1,31 +1,35 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217k';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217k';
-import { readFile } from './lib/import.js?v=20261217k';
-import { createLabelPrinter } from './lib/labels.js?v=20261217k';
-import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder, isAblyPackingReady, isAblyPackingWaiting, isAblyTrackingIssued, needsTracking } from './lib/active.js?v=20261217k';
-import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217k';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217l';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217l';
+import { readFile } from './lib/import.js?v=20261217l';
+import { createLabelPrinter } from './lib/labels.js?v=20261217l';
+import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder, isAblyPackingReady, isAblyPackingWaiting, isAblyTrackingIssued, needsTracking } from './lib/active.js?v=20261217l';
+import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217l';
 import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
-} from './lib/stockexcel.js?v=20261217k';
-import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217k';
-import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217k';
+} from './lib/stockexcel.js?v=20261217l';
+import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217l';
+import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217l';
 import {
   canDispatch, dispatchChannelLabel, dispatchPlatform, isValidTracking, normalizeTrackingInput
-} from './lib/dispatch.js?v=20261217k';
-import { buildLogenRows, buildLogenWorkbook, logenFileName, logenTargets, pruneLogenSelection, isLogenTarget } from './lib/logenexcel.js?v=20261217k';
-import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217k';
+} from './lib/dispatch.js?v=20261217l';
+import { buildLogenRows, buildLogenWorkbook, logenFileName, logenTargets, pruneLogenSelection, isLogenTarget } from './lib/logenexcel.js?v=20261217l';
+import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217l';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
-} from './lib/auth.js?v=20261217k';
+} from './lib/auth.js?v=20261217l';
 import {
   botSettingsWithDefaults, botActionLabel, botResultLabel, botResultKind, botOrderTail,
   botSummary, countTodayBotActions, sortBotLogsDesc, maxBotLogId, maxShipmentId,
   pickFreshBotLogs, pickFreshShipments, buildBotNotifications, buildShipmentNotification
-} from './lib/bot.js?v=20261217k';
+} from './lib/bot.js?v=20261217l';
+import {
+  shipmentsToAlerts, logsToAlerts, mergeAlerts, ackAlert, alertHeadline, tabTitle, alertLine,
+  alertKindLabel, isSaleKind, saleCount, dispatchRefusalKind, refusalWarning
+} from './lib/salealert.js?v=20261217l';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -174,7 +178,8 @@ const ST = {
   logs: { rows: [], total: 0, page: 0, from: todayKey(), to: todayKey(), type: '', q: '' },
   logsLoading: false,
   recentIn: [],
-  importing: false
+  importing: false,
+  alerts: []              // 🎉 팔렸습니다 알림 — [확인]을 누르기 전까지 지우지 않는다
 };
 
 /* 자동 발주·취소 탭과 PC 데스크톱 알림 상태(마이그레이션 012) */
@@ -553,17 +558,45 @@ async function togglePcNotify() {
     toast('PC 알림 권한이 허용되지 않았습니다. 주소창 왼쪽 자물쇠 → 알림 → 허용으로 바꿔 주세요', 'err', 5600);
   }
 }
+/* PC 데스크톱 알림.
+   사용자가 알림을 클릭하거나 X 를 누를 때까지 윈도우 알림이 몇 초 만에 사라지지 않도록
+   requireInteraction: true 로 띄우고(소리는 계속 silent), 클릭하면 이 창으로 초점을 옮긴다.
+   requireInteraction 을 받지 않는 브라우저는 옵션을 뺀 기본 알림으로 한 번 더 시도한다. */
 function showDesktopNotification(n) {
   if (!n || !notificationsAllowed()) return false;
+  const base = {
+    body: n.body || '',
+    silent: true,
+    icon: 'assets/icon.svg',
+    tag: n.tag || undefined
+  };
+  const attach = (note) => {
+    if (!note || typeof note !== 'object') return note;
+    try {
+      note.onclick = () => {
+        try { note.close(); } catch (e) {}
+        focusFromNotification(n);
+      };
+    } catch (e) { /* onclick 을 못 붙이는 환경은 클릭만 무시 */ }
+    return note;
+  };
   try {
-    new Notification(n.title, {
-      body: n.body || '',
-      silent: true,
-      icon: 'assets/icon.svg',
-      tag: n.tag || undefined
-    });
+    attach(new Notification(n.title, Object.assign({}, base, { requireInteraction: true })));
     return true;
-  } catch (e) { return false; }
+  } catch (e) {
+    /* requireInteraction 미지원 폴백 */
+    try {
+      attach(new Notification(n.title, base));
+      return true;
+    } catch (e2) { return false; }
+  }
+}
+/* 알림 클릭 → 이 창으로 초점 + 해당 화면으로 이동 */
+function focusFromNotification(n) {
+  try { window.focus(); } catch (e) {}
+  const view = (n && n.view) || 'outbound';
+  if (viewAllowed(view) && ST.view !== view) setView(view);
+  renderSaleAlerts();
 }
 function readSharedId(key) {
   try { return Number(localStorage.getItem(key) || '0') || 0; } catch (e) { return 0; }
@@ -576,12 +609,14 @@ function notifyNewBotLogs(logs) {
   if (!fresh.length) return;
   const top = maxBotLogId(fresh);
   botLastSeenLogId = Math.max(botLastSeenLogId, top);
+  /* 화면 안 알림은 다른 탭이 먼저 알렸어도 이 탭에서 확인해야 하므로 공유 id 와 상관없이 쌓는다. */
+  pushAlerts(logsToAlerts(fresh));
   if (!notificationsAllowed()) return;
   // 여러 탭이 열려 있으면 이미 다른 탭이 알린 id 는 다시 띄우지 않는다.
   if (top <= readSharedId(LAST_NOTIFIED_BOT_KEY)) return;
   const notes = buildBotNotifications(fresh);
   let sent = 0;
-  notes.forEach((n) => { if (showDesktopNotification(n)) sent += 1; });
+  notes.forEach((n) => { if (showDesktopNotification(Object.assign({ view: 'bot' }, n))) sent += 1; });
   if (sent > 0) writeSharedId(LAST_NOTIFIED_BOT_KEY, top);
 }
 function notifyNewShipments(shipments) {
@@ -589,10 +624,144 @@ function notifyNewShipments(shipments) {
   if (!fresh.length) return;
   const top = maxShipmentId(fresh);
   botLastSeenShipmentId = Math.max(botLastSeenShipmentId, top);
+  /* 새 주문은 화면 안 '🎉 팔렸습니다!' 알림으로 쌓아 둔다(확인 전까지 안 사라짐). */
+  pushAlerts(shipmentsToAlerts(fresh, ST.items, ST.products));
   if (!notificationsAllowed()) return;
   if (top <= readSharedId(LAST_NOTIFIED_SHIP_KEY)) return;
   const note = buildShipmentNotification(fresh);
-  if (note && showDesktopNotification(note)) writeSharedId(LAST_NOTIFIED_SHIP_KEY, top);
+  if (note && showDesktopNotification(Object.assign({ view: 'outbound' }, note))) writeSharedId(LAST_NOTIFIED_SHIP_KEY, top);
+}
+
+/* ---------------- 🎉 팔렸습니다! 화면 안 알림 ----------------
+   새 주문과 자동 처리 결과를 화면 위에 크게 띄우고, 사용자가 [확인]을 누르기 전까지 지우지 않는다.
+   - 자동으로 사라지는 타이머를 두지 않는다(브라우저 알림도 requireInteraction 으로 남긴다)
+   - 여러 건이 오면 목록으로 쌓이고, 머리글은 'N건 팔렸습니다!'
+   - 미확인 알림이 있는 동안 탭 제목을 [🔔 새 주문 N건!] 로 바꾼다 */
+
+const BASE_TITLE = document.title || 'analo 입출고 검수';
+
+function pushAlerts(incoming) {
+  if (!incoming || !incoming.length) return;
+  ST.alerts = mergeAlerts(ST.alerts, incoming);
+  renderSaleAlerts();
+}
+
+function alertChannelHtml(a) {
+  if (!a || !a.channelKey) return '';
+  return '<span class="ch ' + esc(a.channelKey) + '">' + esc(a.channelLabel || '') + '</span>';
+}
+
+function renderSaleAlerts() {
+  const box = $('#saleAlert');
+  const list = ST.alerts || [];
+  document.title = tabTitle(list, BASE_TITLE);
+  if (!box) return;
+  if (!list.length) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  const head = alertHeadline(list);
+  const saleN = saleCount(list);
+  const rows = list.map((a) => {
+    const color = a.color || 'sale';
+    /* 큰줄은 상품명, 아래줄은 수하인·주문 끝자리. 품목명이 없으면(자동 처리 결과) 한 줄 요약을 쓴다. */
+    const bits = [];
+    if (a.recipient) bits.push(a.recipient);
+    if (a.orderTail) bits.push('주문 끝자리 ' + a.orderTail);
+    const big = a.itemLabel || (a.note ? alertKindLabel(a.kind) : '') || '새 주문';
+    const sub = a.itemLabel ? bits.join(' · ') : alertLine(a);
+    return '<li class="sale-row ' + esc(color) + '" data-sale-key="' + esc(a.key) + '">' +
+      '<div class="sale-row-body">' +
+        '<div class="sale-row-top">' +
+          alertChannelHtml(a) +
+          '<span class="sale-kind ' + esc(color) + '">' + esc(isSaleKind(a.kind) ? (a.autoConfirmed ? '발주확인 완료' : '팔렸습니다') : alertKindLabel(a.kind)) + '</span>' +
+          (a.qty > 0 ? '<span class="sale-qty">' + esc(a.qty) + '개</span>' : '') +
+          (a.at ? '<span class="sale-at mono">' + esc(a.at) + '</span>' : '') +
+        '</div>' +
+        '<div class="sale-row-item">' + esc(big) + '</div>' +
+        (sub ? '<div class="sale-row-sub">' + esc(sub) + '</div>' : '') +
+        (a.note && a.itemLabel ? '<div class="sale-row-note">' + esc(a.note) + '</div>' : '') +
+      '</div>' +
+      '<button class="btn small sale-ack" type="button" data-sale-ack="' + esc(a.key) + '" aria-label="이 알림 확인">확인</button>' +
+    '</li>';
+  }).join('');
+  box.hidden = false;
+  box.innerHTML =
+    '<div class="sale-card' + (saleN ? '' : ' calm') + '" role="alertdialog" aria-label="새 주문 알림">' +
+      '<div class="sale-head">' +
+        '<div class="sale-head-text">' +
+          '<div class="sale-title">' + esc(head.title) + '</div>' +
+          '<div class="sale-sub">' + esc(head.sub) + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<ul class="sale-rows">' + rows + '</ul>' +
+      '<div class="sale-foot">' +
+        '<span class="sale-foot-note">확인을 눌러야 사라집니다</span>' +
+        '<button class="btn sale-ack-all" type="button" data-sale-ack-all>모두 확인 (' + list.length + ')</button>' +
+      '</div>' +
+    '</div>';
+}
+
+function acknowledgeSaleAlert(key) {
+  if (!key) return;
+  ST.alerts = ackAlert(ST.alerts, key);
+  renderSaleAlerts();
+  sndOk();
+}
+function acknowledgeAllSaleAlerts() {
+  if (!(ST.alerts || []).length) return;
+  ST.alerts = [];
+  renderSaleAlerts();
+  sndOk();
+}
+function bindSaleAlerts() {
+  const box = $('#saleAlert');
+  if (!box) return;
+  box.addEventListener('click', (e) => {
+    const one = e.target.closest('[data-sale-ack]');
+    if (one) { acknowledgeSaleAlert(one.dataset.saleAck); return; }
+    if (e.target.closest('[data-sale-ack-all]')) acknowledgeAllSaleAlerts();
+  });
+  renderSaleAlerts();
+}
+
+/* 발송처리 거절 사유가 취소·반품·클레임이면 큰 빨간 경고를 띄운다.
+   실수로 택배를 싸지 않도록, 확인 전까지 화면 알림에도 남긴다. */
+function showDispatchRefusal(ship, message, kind) {
+  const w = refusalWarning(kind);
+  sndErr();
+  buzz([140, 70, 140]);
+  const tail = botOrderTail(ship && ship.order_no);
+  const who = (ship && ship.recipient) || '수하인 없음';
+  const badge = channelBadge(ship);
+  pushAlerts([{
+    key: 'refused:' + String(ship && ship.shipment_id != null ? ship.shipment_id : (ship && ship.order_no) || ''),
+    kind: 'refused',
+    color: 'failed',
+    at: fmtTime(new Date()),
+    channelKey: (badge && badge.key) || '',
+    channelLabel: (badge && badge.label) || '',
+    recipient: who,
+    orderTail: tail,
+    itemLabel: '포장하지 말고 송장을 폐기하세요',
+    qty: 0,
+    note: w.title.replace('🚫 ', '') + ' — ' + message
+  }]);
+  const m = openModal({
+    title: w.title,
+    sub: who + (tail ? ' · 주문 끝자리 ' + tail : ''),
+    size: 'narrow',
+    body: '<div class="refuse-warn">' +
+        '<div class="refuse-big">' + esc(w.sub) + '</div>' +
+        '<p class="refuse-detail">' + esc(w.detail) + '</p>' +
+        '<div class="refuse-server">쇼핑몰 응답: ' + esc(message) + '</div>' +
+      '</div>',
+    footer: '<span class="spacer"></span><button class="btn danger" type="button" data-ok>확인했습니다</button>',
+    dismissible: true
+  });
+  m.foot.addEventListener('click', (e) => { if (e.target.closest('[data-ok]')) m.close(); });
+  return m;
 }
 async function loadBot(allowNotify) {
   if (!ST.store || typeof ST.store.loadBot !== 'function') return;
@@ -2049,11 +2218,15 @@ async function registerDispatch() {
 
   if (!res || !res.ok) {
     const message = (res && res.message) || '발송처리하지 못했습니다';
+    /* 취소·반품·클레임으로 거절된 건은 다시 시도할 수 없다. 입력칸을 비우고 큰 빨간 경고를 띄운다. */
+    const refusal = dispatchRefusalKind(message, res && res.code);
     ST.dispatchError = message;
-    ST.dispatchValue = tracking;
+    ST.dispatchValue = refusal ? '' : tracking;
     renderTicket();
     focusDispatchInput();
-    flashErr('발송처리 실패', message.slice(0, 60));
+    /* 취소·반품 경고 모달이 뜼 때는 큰 flash 글자가 모달을 가리지 않도록 띄우지 않는다. */
+    if (refusal) showDispatchRefusal(ship, message, refusal);
+    else flashErr('발송처리 실패', message.slice(0, 60));
     toast(message, 'err', 5600);
     return;
   }
@@ -3792,6 +3965,7 @@ function bindGlobal() {
 
   setInterval(focusScan, 900);
   bindBotUI();
+  bindSaleAlerts();
 }
 
 /* ---------------- 계정/권한 (관리자) ---------------- */
