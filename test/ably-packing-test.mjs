@@ -337,7 +337,7 @@ const rows = {
   check(storeSrc.includes("awaiting_tracking = false"), 'store.js(로컬): awaiting_tracking 만 false 로');
   check(logenSrc.includes('if (ship.awaiting_tracking === false) return false;'), 'logenexcel.js: 포장 대기 주문은 로젠 엑셀 제외');
 
-  check(idxSrc.includes('styles.css?v=20261217n') && idxSrc.includes('app.js?v=20261217n'), 'index.html: 캐시 버전 20261217n');
+  check(idxSrc.includes('styles.css?v=20261217o') && idxSrc.includes('app.js?v=20261217o'), 'index.html: 캐시 버전 20261217o');
   check(appSrc.includes("active.js?v=20261217l"), 'app.js: lib 캐시 버전 20261217n');
 
   check(migSrc.includes('create or replace function public.wms_mark_ably_tracking_issued('), '011: 함수 정의');
