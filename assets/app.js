@@ -1,23 +1,23 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217f';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217f';
-import { readFile } from './lib/import.js?v=20261217f';
-import { createLabelPrinter } from './lib/labels.js?v=20261217f';
-import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder, isAblyPackingReady, isAblyPackingWaiting, isAblyTrackingIssued, needsTracking } from './lib/active.js?v=20261217f';
-import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217f';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217g';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217g';
+import { readFile } from './lib/import.js?v=20261217g';
+import { createLabelPrinter } from './lib/labels.js?v=20261217g';
+import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder, isAblyPackingReady, isAblyPackingWaiting, isAblyTrackingIssued, needsTracking } from './lib/active.js?v=20261217g';
+import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217g';
 import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
-} from './lib/stockexcel.js?v=20261217f';
-import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217f';
-import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217f';
-import { buildLogenRows, buildLogenWorkbook, logenFileName } from './lib/logenexcel.js?v=20261217f';
-import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217f';
+} from './lib/stockexcel.js?v=20261217g';
+import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217g';
+import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217g';
+import { buildLogenRows, buildLogenWorkbook, logenFileName, logenTargets, pruneLogenSelection, isLogenTarget } from './lib/logenexcel.js?v=20261217g';
+import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217g';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
-} from './lib/auth.js?v=20261217f';
+} from './lib/auth.js?v=20261217g';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -91,6 +91,7 @@ const ICON = {
 const CFG_KEY = 'analo.cfg.v1';
 const SET_KEY = 'analo.set.v1';
 const META_KEY = 'analo.meta.v1';
+const LOGEN_PICK_KEY = 'analo.logen.pick.v1';
 
 function readJson(key, fallback) {
   try {
@@ -141,6 +142,7 @@ const ST = {
   listFilter: 'all',      // all | ready | wait | done | past
   listQuery: '',
   listSort: 'old',
+  logenPicked: new Set((() => { const v = readJson(LOGEN_PICK_KEY, []); return Array.isArray(v) ? v : []; })()),   // 로젠 엑셀에 선택한 송장 키(shipmentKey)
   scanMiss: null,         // 목록에 없는 송장을 스캔했을 때의 인라인 안내
   day: kstDateKey(),       // 출고 목록 기준일 (한국 시간)
   batch: '',
@@ -523,29 +525,98 @@ function renderOutbound() {
 }
 
 /* ---------------- 로젠 일괄등록 엑셀 내려받기 ----------------
-   송장번호가 아직 없는 '송장 대기' 주문만 한 번에 내려받는다.
-   이미 송장이 등록된 주문은 단 1건도 넣지 않는다(로젠에 중복 등록 방지). */
-function renderLogenButton() {
-  const btn = $('#btnLogenExcel');
-  if (!btn) return;
-  const rows = buildLogenRows(ST.shipments || [], ST.items || [], ST.products || []);
-  const n = rows.length;
-  btn.textContent = '로젠 엑셀 받기 (' + n + '건)';
-  btn.disabled = n === 0;
-  btn.title = n === 0
-    ? '송장번호가 아직 없는 주문이 없습니다'
-    : '송장번호가 없는 송장 대기 주문 ' + n + '건만 로젠 일괄등록 엑셀로 내려받습니다';
+   송장번호가 아직 없는 '송장 대기' 주문만 내려받는다.
+   이미 송장이 등록된 주문은 단 1건도 넣지 않는다(로젠에 중복 등록 방지).
+   · 선택 건 로젠 엑셀: 목록에서 체크한 송장 대기 주문만
+   · 전체 로젠 엑셀: 송장 대기 주문 전부
+   선택 키는 새로고침·재렌더 사이에도 유지하고, 더 이상 송장 대기가 아닌 건은 자동으로 정리한다. */
+function saveLogenPicked() {
+  writeJson(LOGEN_PICK_KEY, Array.from(ST.logenPicked || []));
 }
 
-function downloadLogenExcel() {
+/* ST.logenPicked 에서 지금도 송장 대기인 키만 남긴다(아니면 null). 정리가 필요하면 저장한다. */
+function pruneLogenPicked() {
+  const ships = ST.shipments || [];
+  const before = ST.logenPicked instanceof Set ? ST.logenPicked : new Set(ST.logenPicked || []);
+  const valid = pruneLogenSelection(ships, before);
+  let changed = valid.size !== before.size;
+  if (!changed) {
+    for (const k of valid) { if (!before.has(k)) { changed = true; break; } }
+  }
+  ST.logenPicked = valid;
+  if (changed) saveLogenPicked();
+  return valid;
+}
+
+function logenSelectedRows() {
+  return buildLogenRows(ST.shipments || [], ST.items || [], ST.products || [], ST.logenPicked);
+}
+
+function renderLogenButton() {
+  const picked = pruneLogenPicked();
+  const allRows = buildLogenRows(ST.shipments || [], ST.items || [], ST.products || []);
+  const selRows = buildLogenRows(ST.shipments || [], ST.items || [], ST.products || [], picked);
+  const allBtn = $('#btnLogenExcel');
+  const selBtn = $('#btnLogenSelected');
+  const allBox = $('#chkLogenAll');
+  const allWrap = $('#logenSelAll');
+  const info = $('#logenSelInfo');
+  const totalShips = logenTargets(ST.shipments || []).length;
+  const pickedShips = picked.size;
+  if (allBtn) {
+    allBtn.textContent = '전체 로젠 엑셀 (' + allRows.length + '건)';
+    allBtn.disabled = allRows.length === 0;
+    allBtn.title = allRows.length === 0
+      ? '송장번호가 아직 없는 주문이 없습니다'
+      : '송장번호가 없는 송장 대기 주문 ' + allRows.length + '건 전체를 로젠 일괄등록 엑셀로 내려받습니다';
+  }
+  if (selBtn) {
+    selBtn.textContent = '선택 건 로젠 엑셀 (' + selRows.length + '건)';
+    selBtn.disabled = selRows.length === 0;
+    selBtn.title = selRows.length === 0
+      ? '목록에서 송장 대기 주문을 먼저 체크하세요'
+      : '체크한 송장 대기 주문 ' + selRows.length + '건만 로젠 일괄등록 엑셀로 내려받습니다';
+  }
+  if (allWrap) allWrap.hidden = totalShips === 0;
+  if (allBox) {
+    allBox.disabled = totalShips === 0;
+    allBox.checked = totalShips > 0 && pickedShips === totalShips;
+    allBox.indeterminate = pickedShips > 0 && pickedShips < totalShips;
+  }
+  if (info) {
+    info.textContent = totalShips === 0 ? ''
+      : (pickedShips ? '전체 ' + totalShips + '건 중 ' + pickedShips + '건 선택' : '');
+  }
+}
+
+function toastLogenResult(rows, label) {
+  const missAddress = rows.filter((r) => r.missing_address).length;
+  const missPhone = rows.filter((r) => r.missing_phone).length;
+  const missItem = rows.filter((r) => r.missing_item).length;
+  if (missAddress || missPhone || missItem) {
+    const bits = [];
+    if (missAddress) bits.push('주소 ' + missAddress + '건');
+    if (missPhone) bits.push('핸드폰 ' + missPhone + '건');
+    if (missItem) bits.push('품목 ' + missItem + '건');
+    toast(label + ' ' + rows.length + '건 내려받음. 빈 칸: ' + bits.join(', ') + ' — 새로고침 뒤 다시 받아 주세요', 'err', 5600);
+  } else {
+    toast(label + ' ' + rows.length + '건 내려받았습니다 (송장 대기만)', 'ok', 3600);
+  }
+}
+
+/* onlySelected=true 면 체크한 송장 대기 주문만 뽑는다. */
+function downloadLogenExcel(onlySelected) {
   if (typeof XLSX === 'undefined') {
     toast('엑셀 라이브러리를 불러오지 못했습니다', 'err');
     return;
   }
-  const rows = buildLogenRows(ST.shipments || [], ST.items || [], ST.products || []);
+  pruneLogenPicked();
+  const rows = onlySelected
+    ? logenSelectedRows()
+    : buildLogenRows(ST.shipments || [], ST.items || [], ST.products || []);
   if (!rows.length) {
     renderLogenButton();
-    toast('송장번호가 아직 없는 주문이 없습니다', 'err');
+    toast(onlySelected ? '체크한 송장 대기 주문이 없습니다' : '송장번호가 아직 없는 주문이 없습니다', 'err');
     return;
   }
   try {
@@ -555,18 +626,7 @@ function downloadLogenExcel() {
     toast('엑셀을 만들지 못했습니다: ' + (err && err.message ? err.message : ''), 'err', 5200);
     return;
   }
-  const missAddress = rows.filter((r) => r.missing_address).length;
-  const missPhone = rows.filter((r) => r.missing_phone).length;
-  const missItem = rows.filter((r) => r.missing_item).length;
-  if (missAddress || missPhone || missItem) {
-    const bits = [];
-    if (missAddress) bits.push('주소 ' + missAddress + '건');
-    if (missPhone) bits.push('핸드폰 ' + missPhone + '건');
-    if (missItem) bits.push('품목 ' + missItem + '건');
-    toast('로젠 엑셀 ' + rows.length + '건 내려받음. 빈 칸: ' + bits.join(', ') + ' — 새로고침 뒤 다시 받아 주세요', 'err', 5600);
-  } else {
-    toast('로젠 엑셀 ' + rows.length + '건 내려받았습니다 (송장 대기만)', 'ok', 3600);
-  }
+  toastLogenResult(rows, onlySelected ? '선택한 로젠 엑셀' : '로젠 엑셀');
 }
 
 /* ---------------- 에이블리 주문 붙여넣기 ----------------
@@ -1027,13 +1087,22 @@ function listRowHtml(s, group, active, prodMap) {
       return formatProductName((hit && hit.name) || i.clean_item_name || '');
     }).join(' / ')
     : '품목 없음';
-  return '<div class="olrow ' + group + (active === shipmentKey(s) ? ' active' : '') + '" data-ship="' + esc(shipmentKey(s)) + '"' +
+  /* 로젠 엑셀 선택 체크박스: 목록의 '송장 대기' 행 중 실제 로젠 대상(isLogenTarget)만 */
+  const shipKey = shipmentKey(s);
+  const pickable = group === 'wait' && isLogenTarget(s);
+  const picked = pickable && ST.logenPicked instanceof Set && ST.logenPicked.has(shipKey);
+  return '<div class="olrow ' + group + (active === shipmentKey(s) ? ' active' : '') + (pickable && picked ? ' picked' : '') + '" data-ship="' + esc(shipmentKey(s)) + '"' +
       ' role="button" tabindex="0" aria-label="' + esc((s.recipient || '수하인 없음') + (chan ? ' ' + chan.label : '') + ' ' + trackingText(s)) + '">' +
-    '<div class="olrow-line"><span class="olrow-name">' + esc(s.recipient || '수하인 없음') + '</span>' + channelBadgeHtml(s) + tags.join('') + '</div>' +
-    '<div class="olrow-sub">' +
-      '<span class="olrow-track">' + trackingHtml(s) + (group === 'past' ? ' <span class="olrow-date">' + esc(shortDate(s.created_at)) + '</span>' : '') + '</span>' +
-      '<span class="olrow-items">' + esc(summary) + '</span>' +
-      '<span class="olrow-prog' + (group === 'done' ? ' done' : '') + '">' + (group === 'done' ? '완료' : scanned + '/' + qty) + '</span>' +
+    (pickable ? '<label class="olrow-check" title="로젠 엑셀에 넣을 주문 선택">' +
+      '<input type="checkbox" data-logen-pick="' + esc(shipmentKey(s)) + '"' + (picked ? ' checked' : '') +
+        ' aria-label="' + esc((s.recipient || '수하인 없음') + ' 로젠 엑셀 선택') + '" /></label>' : '') +
+    '<div class="olrow-body">' +
+      '<div class="olrow-line"><span class="olrow-name">' + esc(s.recipient || '수하인 없음') + '</span>' + channelBadgeHtml(s) + tags.join('') + '</div>' +
+      '<div class="olrow-sub">' +
+        '<span class="olrow-track">' + trackingHtml(s) + (group === 'past' ? ' <span class="olrow-date">' + esc(shortDate(s.created_at)) + '</span>' : '') + '</span>' +
+        '<span class="olrow-items">' + esc(summary) + '</span>' +
+        '<span class="olrow-prog' + (group === 'done' ? ' done' : '') + '">' + (group === 'done' ? '완료' : scanned + '/' + qty) + '</span>' +
+      '</div>' +
     '</div>' +
   '</div>';
 }
@@ -2997,15 +3066,29 @@ function bindGlobal() {
   $('#listSearch').addEventListener('input', debounce((e) => { ST.listQuery = e.target.value; renderOutbound(); }, 120));
   $('#listSort').addEventListener('change', (e) => { ST.listSort = e.target.value; renderOutbound(); });
   $('#outRows').addEventListener('click', (e) => {
+    /* 체크박스·그 라벨을 누를 때는 티켓을 열지 않는다(행 클릭과 서로 간섭 금지) */
+    if (e.target.closest('.olrow-check, [data-logen-pick]')) { e.stopPropagation(); return; }
     const row = e.target.closest('[data-ship]');
     if (row) loadShipment(row.dataset.ship);
   });
   $('#outRows').addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (e.target.closest('.olrow-check, [data-logen-pick]')) return;
     const row = e.target.closest('[data-ship]');
     if (!row) return;
     e.preventDefault();
     loadShipment(row.dataset.ship);
+  });
+  /* 로젠 엑셀 선택 체크박스: 바뀌면 선택 집합에 넣고 버튼·전체 선택 상태만 다시 맞춘다(목록 재렌더 없음) */
+  $('#outRows').addEventListener('change', (e) => {
+    const cb = e.target.closest('[data-logen-pick]');
+    if (!cb) return;
+    const key = cb.dataset.logenPick;
+    if (cb.checked) ST.logenPicked.add(key); else ST.logenPicked.delete(key);
+    saveLogenPicked();
+    const row = cb.closest('.olrow');
+    if (row) row.classList.toggle('picked', cb.checked);
+    renderLogenButton();
   });
   const retPanelEl = $('#returnPanel');
   if (retPanelEl) {
@@ -3020,7 +3103,20 @@ function bindGlobal() {
   $('#btnCloseDay').addEventListener('click', () => closeDay());
   $('#btnReopenDay').addEventListener('click', () => reopenDay());
   const logenBtn = $('#btnLogenExcel');
-  if (logenBtn) logenBtn.addEventListener('click', downloadLogenExcel);
+  if (logenBtn) logenBtn.addEventListener('click', () => downloadLogenExcel(false));
+  const logenSelBtn = $('#btnLogenSelected');
+  if (logenSelBtn) logenSelBtn.addEventListener('click', () => downloadLogenExcel(true));
+  const logenAllBox = $('#chkLogenAll');
+  if (logenAllBox) logenAllBox.addEventListener('change', () => {
+    /* 전체 선택은 지금 보이는 필터·검색과 상관없이 송장 대기(로젠 대상) 전체를 대상으로 한다 */
+    if (logenAllBox.checked) {
+      logenTargets(ST.shipments || []).forEach((s) => { const k = shipmentKey(s); if (k) ST.logenPicked.add(k); });
+    } else {
+      ST.logenPicked.clear();
+    }
+    saveLogenPicked();
+    renderOutbound();
+  });
   const ablyBtn = $('#btnAblyPaste');
   if (ablyBtn) ablyBtn.addEventListener('click', openAblyPasteModal);
 

@@ -25,7 +25,7 @@ if (!globalThis.localStorage) {
 const {
   LOGEN_SHEET_NAME, LOGEN_FARE, LOGEN_FARE_CODE,
   isLogenTarget, logenTargets, buildLogenRows, buildLogenAoa, buildLogenWorkbook, logenFileName,
-  formatLogenPhone
+  formatLogenPhone, pruneLogenSelection
 } = await import('../assets/lib/logenexcel.js');
 
 let failures = 0;
@@ -142,6 +142,50 @@ const mixed = buildLogenRows(
 assert(mixed.length === 2, '다른 order_id 2건은 별도 2행 (실제 ' + mixed.length + ')');
 assert(mixed[0].order_id === 'O-A' && mixed[1].order_id === 'O-B', 'order_id 별로 분리');
 assert(mixed[0].item_text === '아이폰 SE 실버 32GB' && mixed[1].item_text === '아이폰 XS 골드 256GB', '각 행에 자기 주문 품목만');
+
+/* 2-1. 선택 뽑기(선택 건 로젠 엑셀): 체크한 송장만 정확히 뽑는다 */
+const sel201 = buildLogenRows(shipments, items, products, new Set(['id:201']));
+assert(sel201.length === 1 && sel201[0].recipient === '홍길동', '선택 201만 → 홍길동 1행 (실제 ' + sel201.map((r) => r.recipient).join(',') + ')');
+const selArr = buildLogenRows(shipments, items, products, ['id:202', 'id:203']);
+assert(selArr.length === 2 && selArr.map((r) => r.recipient).join(',') === '김철수,박영희', '선택 202·203(배열) → 그 두 송장만');
+assert(buildLogenRows(shipments, items, products, new Set()).length === 0, '빈 선택(빈 Set) → 0행(전체로 되돌아가지 않음)');
+assert(buildLogenRows(shipments, items, products, []).length === 0, '빈 선택(빈 배열) → 0행');
+assert(buildLogenRows(shipments, items, products, new Set(['id:101', 'id:102', 'id:103'])).length === 0,
+  '송장 있는 주문·완료 건 키만 선택 → 0행(절대 들어가지 않음)');
+const selMix = buildLogenRows(shipments, items, products, new Set(['id:101', 'id:203']));
+assert(selMix.length === 1 && selMix[0].shipment_id === 203, '비대상 키가 섞여도 대상 키만 뽑힌다');
+const selAoa = buildLogenAoa(sel201);
+assert(selAoa.length === 1 && selAoa[0].length === 11 && selAoa[0][7] === '010' && selAoa[0][6] === 2800 &&
+  selAoa[0][8] === '아이폰 6S 스페이스 그레이 64GB × 2 # 아이폰 SE 실버 32GB', '선택 1행도 같은 11열 규격(운임 2800·010·품목명)');
+/* 같은 송장에 주문이 2개면 그 송장을 선택했을 때 두 행이 함께 나온다 */
+const mixedSel = buildLogenRows(
+  [
+    { shipment_id: 301, tracking_no: null, awaiting_tracking: true, status: 'pending', recipient: '합포장', recipient_address: '주소', recipient_phone: '010-9999-9999', shipping_memo: '' },
+    { shipment_id: 302, tracking_no: null, awaiting_tracking: true, status: 'pending', recipient: '다른집', recipient_address: '주소2', recipient_phone: '010-8888-8888', shipping_memo: '' }
+  ],
+  [
+    { id: 11, shipment_id: 301, order_id: 'O-A', sku: 'IP-SE-32-SV', required_qty: 1, is_canceled: false },
+    { id: 12, shipment_id: 301, order_id: 'O-B', sku: 'IP-XS-256-GD', required_qty: 1, is_canceled: false },
+    { id: 13, shipment_id: 302, order_id: 'O-C', sku: 'IP-XS-256-GD', required_qty: 1, is_canceled: false }
+  ],
+  products,
+  new Set(['id:301'])
+);
+assert(mixedSel.length === 2 && mixedSel.every((r) => r.shipment_id === 301), '301 선택 시 301의 주문 2행만(302 제외)');
+
+/* 2-2. 선택 정리(없어진 건 자동 정리): 아직 송장 대기인 키만 유지 */
+const kept = pruneLogenSelection(shipments, ['id:201', 'id:202', 'id:101', 'id:999', 'tr:45824705894']);
+assert(kept instanceof Set && kept.size === 2 && kept.has('id:201') && kept.has('id:202'),
+  '선택 정리: 송장 대기 키만 유지 (실제 ' + Array.from(kept).join(',') + ')');
+assert(!kept.has('id:101') && !kept.has('id:999'), '송장 붙은 키·없는 키 정리');
+assert(pruneLogenSelection(shipments, new Set(['id:203'])).has('id:203'), 'Set 입력도 유지');
+assert(pruneLogenSelection(shipments, []).size === 0, '빈 선택은 빈 Set');
+const withIssued = shipments.concat([
+  { shipment_id: 71, store_id: 'ABLY_MANUAL', tracking_no: null, awaiting_tracking: false, status: 'pending',
+    recipient: '에이블리', recipient_address: '주소', recipient_phone: '010-0000-0000', shipping_memo: '' }
+]);
+const keptIssued = pruneLogenSelection(withIssued, ['id:71', 'id:201']);
+assert(keptIssued.size === 1 && keptIssued.has('id:201'), 'awaiting_tracking=false(포장 대기로 넘김) 키도 정리');
 
 /* 3. 11열 AOA: 예제 파일과 같은 구조 */
 const aoa = buildLogenAoa(rows);

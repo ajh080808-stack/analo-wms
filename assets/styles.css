@@ -1035,10 +1035,15 @@ body.auth-locked { background: #0e1419; }
 .lchip.on { background: #e8eefc; color: var(--blue-ink); border-color: #c4d2f7; }
 .lchip.on b { color: var(--blue-ink); }
 .ol-rows { overflow: auto; flex: 1; }
-.olrow { padding: 9px 12px 9px 13px; border-bottom: 1px solid var(--line-soft); border-left: 3px solid transparent; cursor: pointer; outline: none; }
+.olrow { display: flex; align-items: flex-start; gap: 9px; padding: 9px 12px 9px 13px; border-bottom: 1px solid var(--line-soft); border-left: 3px solid transparent; cursor: pointer; outline: none; }
+.olrow-body { flex: 1; min-width: 0; }
+.olrow-check { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin: 0 0 0 -3px; flex: 0 0 24px; cursor: pointer; border-radius: 3px; }
+.olrow-check:hover { background: rgba(15, 23, 42, 0.06); }
+.olrow-check input { width: 17px; height: 17px; margin: 0; cursor: pointer; accent-color: #1d4ed8; }
 .olrow.ready { background: #fff; border-left-color: var(--blue); }
 .olrow.wait { background: #eef0f3; }
 .olrow.wait .olrow-name { color: #3c4652; }
+.olrow.wait.picked { background: #e4edff; }
 .olrow.past { background: #fffbeb; border-left-color: #d97706; }
 .olrow.done { background: #fff; }
 .olrow.done .olrow-name, .olrow.done .olrow-sub, .olrow.done .olrow-track { color: #8b95a1; }
@@ -1259,6 +1264,11 @@ body.auth-locked { background: #0e1419; }
 /* 로젠 일괄등록 엑셀 도구줄 (출고 검수) */
 .ol-tool { display: flex; align-items: center; gap: 8px; margin: -2px 0 10px; flex-wrap: wrap; }
 .ol-tool .btn { font-weight: 600; }
+.ol-selall { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 3px; background: #fff; font-size: 12.5px; font-weight: 600; color: var(--ink-2); cursor: pointer; user-select: none; }
+.ol-selall[hidden] { display: none; }
+.ol-selall input { width: 15px; height: 15px; margin: 0; cursor: pointer; accent-color: #1d4ed8; }
+.ol-selall:hover { background: #f4f7fb; }
+#logenSelInfo { font-weight: 600; color: var(--ink-2); }
 @media (max-width: 900px) {
   .ol-tool { margin: 0 0 8px; }
   .ol-tool .dim { font-size: 11px; }

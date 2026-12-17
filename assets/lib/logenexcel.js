@@ -83,6 +83,22 @@ export function logenTargets(shipments) {
   });
 }
 
+/* 체크해 둔 송장 키(Set 또는 배열) 중 지금도 로젠 엑셀 대상(송장 대기)인 키만 남긴다.
+   목록 재렌더·새로고침 사이에 송장이 붙었거나 사라진 건은 자동으로 정리된다.
+   키는 shipmentKey() 형식('id:201' / 'tr:...')이다. */
+export function pruneLogenSelection(shipments, selectedKeys) {
+  const want = new Set();
+  const add = (k) => { if (k != null && String(k) !== '') want.add(String(k)); };
+  if (selectedKeys instanceof Set) selectedKeys.forEach(add);
+  else if (Array.isArray(selectedKeys)) selectedKeys.forEach(add);
+  const out = new Set();
+  logenTargets(shipments).forEach((ship) => {
+    const key = shipmentKey(ship);
+    if (key && want.has(key)) out.add(key);
+  });
+  return out;
+}
+
 /* 품목 1줄의 표시 이름: 재고 이름(products.name)이 최우선, 없으면 명세 이름 */
 export function logenItemName(item, prodMap) {
   const sku = item && item.sku ? String(item.sku) : '';
@@ -111,8 +127,20 @@ export function logenItemText(items, prodMap) {
 
 /* 화면의 shipments/items/products → 로젠 엑셀 행 목록.
    한 행 = 한 주문(같은 shipment_id + 같은 order_id) = 송장 1건.
-   서로 다른 주문은 order_id 로 갈라 반드시 별도 행이 된다. */
-export function buildLogenRows(shipments, items, products) {
+   서로 다른 주문은 order_id 로 갈라 반드시 별도 행이 된다.
+
+   onlyKeys 를 주면 그 송장 키(shipmentKey, Set 또는 배열)에 든 송장만 뽑는다.
+   '선택 건 로젠 엑셀'용이다. 빈 Set/배열이면 0행(전체로 되돌아가지 않는다).
+   onlyKeys 에 송장 대기가 아닌 키가 섞여 있어도 대상 판정(logenTargets)을 먼저 하므로 절대 들어가지 않는다. */
+export function buildLogenRows(shipments, items, products, onlyKeys) {
+  let only = null;
+  if (onlyKeys != null) {
+    only = new Set();
+    const add = (k) => { if (k != null && String(k) !== '') only.add(String(k)); };
+    if (onlyKeys instanceof Set) onlyKeys.forEach(add);
+    else if (Array.isArray(onlyKeys)) onlyKeys.forEach(add);
+    else add(onlyKeys);
+  }
   const prodMap = new Map();
   (products || []).forEach((p) => {
     if (p && p.sku) prodMap.set(String(p.sku), p);
@@ -120,6 +148,7 @@ export function buildLogenRows(shipments, items, products) {
   const allItems = items || [];
   const rows = [];
   logenTargets(shipments).forEach((ship) => {
+    if (only && !only.has(shipmentKey(ship))) return;
     const shipItems = allItems.filter(
       (it) => it && itemBelongsToShipment(it, ship) && !it.is_canceled && Number(it.required_qty || 0) > 0
     );
