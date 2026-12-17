@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261217l" />
+<link rel="stylesheet" href="assets/styles.css?v=20261217m" />
 </head>
 <body class="auth-locked">
 
@@ -69,6 +69,7 @@
 <nav class="tabs" id="tabs" aria-label="주요 화면">
   <button class="tab active" data-view="outbound" data-perm="can_outbound" type="button">출고 검수</button>
   <button class="tab" data-view="bot" data-perm="can_outbound" type="button"><span>자동 발주</span><span class="tab-dot" id="tabBotDot" aria-hidden="true"></span></button>
+  <button class="tab" data-view="talktalk" data-perm="can_outbound" type="button"><span>💬 톡톡 AI</span><span class="tab-dot" id="tabTalkDot" aria-hidden="true"></span></button>
   <button class="tab" data-view="inbound" data-perm="can_inbound" type="button">입고</button>
   <button class="tab" data-view="stock" type="button">재고</button>
   <button class="tab" data-view="logs" type="button">입출고 내역</button>
@@ -212,6 +213,67 @@
         </div>
       </div>
     </section>
+  </section>
+
+  <section class="view" id="view-talktalk" hidden aria-label="톡톡 AI">
+    <!-- 네이버 톡톡 반자동 AI 답변(서버 analo-sync /wms/talktalk). AI는 초안만 만들고 전송은 사람이 누른다 -->
+    <div class="tt-bar">
+      <div class="tt-bar-left">
+        <span class="tt-headline">톡톡 응대</span>
+        <span class="tt-chip" id="ttShipping">출고 상태 확인 중</span>
+        <span class="tt-chip dim" id="ttWebhookChip" title="네이버 톡톡 챗봇 웹훅 연결 상태">웹훅 확인 중</span>
+        <span class="tt-chip dim" id="ttSendChip" title="챗봇 보내기 API 토큰 상태">보내기 확인 중</span>
+      </div>
+      <div class="tt-bar-right">
+        <div class="tt-filters" id="ttFilters" role="tablist" aria-label="문의 필터">
+          <button class="active" data-tt-filter="UNREAD" type="button" role="tab">미확인</button>
+          <button data-tt-filter="" type="button" role="tab">전체</button>
+          <button data-tt-filter="SAMPLE" type="button" role="tab">샘플</button>
+        </div>
+        <button class="btn small" id="btnTtSeed" type="button" title="과거 상담 샘플을 미리보기용으로 불러옵니다">샘플 불러오기</button>
+        <button class="btn ghost small" id="btnTtRefresh" type="button">새로고침</button>
+      </div>
+    </div>
+
+    <!-- 즉시 체험: 톡톡 웹훅 연결 전에도 질문 하나로 초안을 뽑아 본다(저장·알림 없음) -->
+    <details class="tt-sim" id="ttSim" open aria-label="즉시 체험">
+      <summary class="tt-sim-head">
+        <b>즉시 체험</b>
+        <span class="dim small">질문을 넣으면 지금 시각·규정·실제 답변 말투로 초안을 뽑아 봅니다. 저장되지 않습니다</span>
+      </summary>
+      <div class="tt-sim-input">
+        <input id="ttSimInput" class="input" type="text" placeholder="예: 지금 주문하면 오늘 출발하나요?" aria-label="고객 질문" />
+        <input id="ttSimOrder" class="input mono" type="text" inputmode="numeric" placeholder="주문번호(선택)" aria-label="주문번호" />
+        <button class="btn primary small" id="btnTtSim" type="button">초안 뽑기</button>
+      </div>
+      <div class="tt-sim-chips" id="ttSimChips">
+        <button type="button" data-tt-q="지금 주문하면 오늘 출발하나요?">출고</button>
+        <button type="button" data-tt-q="배터리 효율 몇 프로인가요?">배터리</button>
+        <button type="button" data-tt-q="아이폰 XS 실버 재고 있나요?">재고</button>
+        <button type="button" data-tt-q="카메라 무음으로 보내주실 수 있나요?">무음</button>
+        <button type="button" data-tt-q="단순변심인데 반품하면 얼마 차감되나요?">반품</button>
+        <button type="button" data-tt-q="수령일 기준 30일 지났는데 무상 수리 되나요?">A/S</button>
+      </div>
+      <div class="tt-sim-result" id="ttSimResult" hidden></div>
+    </details>
+
+    <div class="tt-grid" id="ttGrid" data-pane="list">
+      <aside class="tt-list" aria-label="문의 목록">
+        <div class="tt-list-head"><span id="ttListMeta">문의 불러오는 중</span></div>
+        <div class="tt-rows" id="ttRows" role="list"></div>
+      </aside>
+      <section class="tt-main" aria-label="대화와 초안">
+        <div class="tt-thread-head" id="ttThreadHead">
+          <button class="btn ghost small tt-back" id="btnTtBack" type="button">목록</button>
+          <span class="dim small">왼쪽에서 문의를 고르세요</span>
+        </div>
+        <div class="tt-msgs" id="ttMsgs"></div>
+        <div class="tt-draft" id="ttDraft"></div>
+      </section>
+      <aside class="tt-side" aria-label="주문 정보">
+        <div class="tt-side-body" id="ttSide"></div>
+      </aside>
+    </div>
   </section>
 
   <section class="view" id="view-inbound" hidden aria-label="입고">
@@ -428,6 +490,10 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6L13 3Z"/></svg>
     <span class="tabbtn-label">자동 발주<span class="tab-dot" id="tabBotDotM" aria-hidden="true"></span></span>
   </button>
+  <button class="tabbtn" data-view="talktalk" data-perm="can_outbound" type="button">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16v10.5H9.5L5 20v-4H4Z"/><path d="M8 9.5h8M8 12.5h5"/></svg>
+    <span class="tabbtn-label">톡톡<span class="tab-dot" id="tabTalkDotM" aria-hidden="true"></span></span>
+  </button>
   <button class="tabbtn" data-view="inbound" data-perm="can_inbound" type="button">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0 4-4m-4 4-4-4"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>
     <span>입고</span>
@@ -455,6 +521,7 @@
 </div>
 
 <div id="saleAlert" class="sale-alert" hidden aria-live="assertive" aria-label="새 주문 알림"></div>
+<div id="talkAlert" class="talk-alert" hidden aria-live="assertive" aria-label="새 톡톡 문의 알림"></div>
 <div id="flash" class="flash" aria-live="assertive"></div>
 <div id="modalRoot"></div>
 <div id="toastWrap" class="toast-wrap" aria-live="polite"></div>
@@ -465,6 +532,6 @@
 <script src="assets/vendor/html5-qrcode.min.js"></script>
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/qrcode.min.js"></script>
-<script type="module" src="assets/app.js?v=20261217l"></script>
+<script type="module" src="assets/app.js?v=20261217m"></script>
 </body>
 </html>

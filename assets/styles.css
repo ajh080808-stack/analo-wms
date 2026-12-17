@@ -1546,3 +1546,151 @@ body.auth-locked { background: #0e1419; }
 @media (prefers-reduced-motion: reduce) {
   .sale-card { animation: none; }
 }
+
+/* ---------------- 💬 톡톡 AI (네이버 톡톡 반자동 답변) ----------------
+   3단(문의 목록 · 대화+초안 · 주문 정보). 모바일은 목록→대화 한 화면씩 넘긴다.
+   초안 위 신호등(초록 통과 / 노랑 말투 / 빨강 잠김)과 규정 칩이 3초 판단의 기준이다. */
+.talk-mark { font-size: 12px; }
+.tt-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap; padding: 2px 2px 10px; }
+.tt-bar-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.tt-bar-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tt-headline { font-size: 16px; font-weight: 800; letter-spacing: -0.02em; margin-right: 4px; }
+.tt-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-2); color: var(--ink-2); white-space: nowrap; }
+.tt-chip.ok { background: var(--ok-soft); border-color: #bfe6cd; color: var(--ok); }
+.tt-chip.warn { background: var(--warn-soft); border-color: #e6cf95; color: var(--warn); }
+.tt-chip.dim { color: var(--muted); }
+.tt-filters { display: inline-flex; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; background: #fff; }
+.tt-filters button { border: 0; background: transparent; padding: 5px 10px; font-size: 12px; color: var(--muted); cursor: pointer; }
+.tt-filters button + button { border-left: 1px solid var(--line-soft); }
+.tt-filters button.active { background: var(--ink); color: #fff; font-weight: 700; }
+
+/* 즉시 체험 */
+.tt-sim { background: #fff; border: 1px solid var(--line); border-left: 4px solid var(--blue); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 12px; }
+.tt-sim-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; cursor: pointer; list-style: none; }
+.tt-sim-head::-webkit-details-marker { display: none; }
+.tt-sim-head::after { content: '▾'; margin-left: auto; color: var(--muted); font-size: 12px; }
+.tt-sim:not([open]) > .tt-sim-head { margin-bottom: 0; }
+.tt-sim:not([open]) > .tt-sim-head::after { content: '▸'; }
+.tt-sim-head b { font-size: 13.5px; }
+.tt-sim-input { display: grid; grid-template-columns: minmax(0 ,1fr) 160px auto; gap: 6px; }
+.tt-sim-input .input { height: 34px; }
+.tt-sim-chips { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 8px; }
+.tt-sim-chips button { border: 1px solid var(--line); background: var(--panel-2); border-radius: 999px; padding: 3px 10px; font-size: 12px; color: var(--ink-2); cursor: pointer; }
+.tt-sim-chips button:hover { border-color: var(--blue); color: var(--blue-ink); }
+.tt-sim-result { margin-top: 10px; }
+.tt-sim-q { font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
+.tt-sim-card { border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); padding: 10px 12px; }
+.tt-sim-text { background: #fff; border: 1px solid var(--line-soft); border-radius: 5px; padding: 10px 12px; font-size: 14.5px; line-height: 1.55; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; margin: 6px 0; }
+
+/* 3단 그리드 */
+.tt-grid { display: grid; grid-template-columns: 268px minmax(0, 1fr) 296px; gap: 12px; align-items: stretch; min-height: min(62vh, 620px); }
+.tt-list, .tt-main, .tt-side { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; display: flex; flex-direction: column; }
+.tt-list-head { padding: 9px 11px; border-bottom: 1px solid var(--line-soft); font-size: 12px; color: var(--muted); }
+.tt-rows { overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; max-height: min(64vh, 660px); }
+.tt-row { text-align: left; border: 1px solid var(--line-soft); background: #fff; border-radius: 5px; padding: 8px 9px; cursor: pointer; min-width: 0; }
+.tt-row:hover { border-color: #b9c6d6; }
+.tt-row.unread { border-left: 4px solid var(--blue); background: #f7f9ff; }
+.tt-row.active { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue) inset; }
+.tt-row-top { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.tt-row-name { font-size: 13.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tt-row-age { margin-left: auto; font-size: 11px; color: var(--muted); flex: 0 0 auto; }
+.tt-row-mid { display: flex; align-items: center; gap: 5px; margin-top: 3px; flex-wrap: wrap; }
+.tt-row-preview { font-size: 12px; color: var(--muted); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tt-kind { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 3px; background: #eef2fd; color: var(--blue-ink); border: 1px solid #cbd8f6; }
+.tt-state { font-size: 10.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 0 5px; }
+.tt-state.sent { color: var(--ok); border-color: #bfe6cd; background: var(--ok-soft); }
+.tt-badge-new { font-size: 9.5px; font-weight: 800; letter-spacing: 0.04em; background: var(--blue); color: #fff; border-radius: 3px; padding: 0 5px; }
+.tt-badge-sample { font-size: 9.5px; font-weight: 700; background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 0 5px; }
+.tt-badge-lock { font-size: 9.5px; font-weight: 800; background: var(--err-soft); color: var(--err); border: 1px solid #f0b4ad; border-radius: 3px; padding: 0 5px; }
+
+.tt-thread-head { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--line-soft); flex-wrap: wrap; }
+.tt-head-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.tt-head-main b { font-size: 14px; }
+.tt-head-right { margin-left: auto; }
+.tt-back { display: none; }
+.tt-msgs { padding: 12px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: min(34vh, 360px); background: var(--panel-2); }
+.tt-msg { max-width: 78%; border-radius: 10px; padding: 7px 11px; border: 1px solid var(--line-soft); background: #fff; }
+.tt-msg.in { align-self: flex-start; border-bottom-left-radius: 3px; }
+.tt-msg.out { align-self: flex-end; background: #eef4ff; border-color: #cbd8f6; border-bottom-right-radius: 3px; }
+.tt-msg-who { font-size: 10.5px; color: var(--muted); margin-bottom: 2px; }
+.tt-msg-body { font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
+.tt-draft { padding: 10px 12px 12px; border-top: 1px solid var(--line-soft); }
+.tt-draft-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; }
+.tt-signal { font-size: 10.5px; font-weight: 800; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); }
+.tt-signal.ok { background: var(--ok-soft); border-color: #bfe6cd; color: var(--ok); }
+.tt-signal.warn { background: var(--warn-soft); border-color: #e6cf95; color: var(--warn); }
+.tt-signal.blocked, .tt-signal.failed { background: var(--err-soft); border-color: #f0b4ad; color: var(--err); }
+.tt-draft-kind { color: var(--muted); }
+.tt-draft-len { color: var(--muted); margin-left: auto; }
+.spacer { flex: 1 1 auto; }
+.tt-warn { margin: 6px 0; padding: 6px 9px; border-radius: 4px; font-size: 12px; background: var(--warn-soft); color: var(--warn); border: 1px solid #e6cf95; }
+.tt-warn.blocked, .tt-warn.failed { background: var(--err-soft); color: var(--err); border-color: #f0b4ad; }
+.tt-risks { display: flex; gap: 4px; flex-wrap: wrap; margin: 4px 0; }
+.tt-risk { font-size: 10.5px; font-weight: 700; color: var(--err); background: var(--err-soft); border: 1px solid #f0b4ad; border-radius: 3px; padding: 0 5px; }
+.tt-text { width: 100%; border: 1px solid var(--line); border-radius: 5px; padding: 9px 10px; font-size: 14px; line-height: 1.55; resize: vertical; min-height: 76px; background: #fff; }
+.tt-text:focus { outline: 2px solid var(--blue); outline-offset: -1px; }
+.tt-pols { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
+.tt-pol { font-size: 10.5px; font-family: var(--mono); color: var(--ink-2); background: var(--panel-2); border: 1px solid var(--line); border-radius: 3px; padding: 1px 6px; }
+.tt-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.tt-send-note { font-size: 11.5px; color: var(--muted); margin-top: 5px; }
+
+.tt-side-body { padding: 12px; overflow-y: auto; max-height: min(64vh, 660px); }
+.tt-side-title { font-size: 11.5px; font-weight: 800; color: var(--muted); letter-spacing: 0.02em; margin: 4px 0 6px; }
+.tt-kv { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.tt-kv > div { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; border-bottom: 1px dashed var(--line-soft); padding-bottom: 3px; }
+.tt-kv span { color: var(--muted); flex: 0 0 auto; }
+.tt-kv b { font-weight: 600; text-align: right; word-break: keep-all; overflow-wrap: anywhere; }
+.tt-warranty { border-radius: 5px; padding: 7px 9px; font-size: 12px; font-weight: 700; margin-bottom: 10px; border: 1px solid var(--line); background: var(--panel-2); display: flex; flex-direction: column; gap: 2px; }
+.tt-warranty.ok { background: var(--ok-soft); border-color: #bfe6cd; color: var(--ok); }
+.tt-warranty.warn { background: var(--warn-soft); border-color: #e6cf95; color: var(--warn); }
+.tt-warranty.dim { color: var(--muted); }
+.tt-side-note { margin-top: 10px; line-height: 1.5; }
+.tt-empty { color: var(--muted); font-size: 12.5px; text-align: center; padding: 18px 10px; line-height: 1.6; }
+
+/* 새 톡톡 문의 배너: 확인 전까지 사라지지 않는다 */
+.talk-alert { position: fixed; left: 50%; top: 74px; transform: translateX(-50%); width: min(560px, calc(100% - 20px)); z-index: 788; }
+.talk-alert[hidden] { display: none; }
+.talk-alert-card { background: #12325f; border: 2px solid #5b8bff; border-radius: 10px; box-shadow: 0 16px 40px rgba(10, 25, 50, 0.34); overflow: hidden; animation: salePop 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.2); }
+.talk-alert-head { display: flex; align-items: center; gap: 10px; padding: 11px 14px 8px; }
+.talk-alert-title { font-size: 20px; font-weight: 900; letter-spacing: -0.03em; color: #fff; }
+.talk-alert-sub { font-size: 11.5px; color: rgba(255, 255, 255, 0.82); margin-top: 2px; }
+.talk-alert-head .btn { margin-left: auto; flex: 0 0 auto; }
+.talk-alert-rows { display: flex; flex-direction: column; gap: 5px; padding: 0 10px 10px; max-height: min(40vh, 340px); overflow-y: auto; }
+.talk-alert-row { background: #fff; border-radius: 6px; border-left: 4px solid #5b8bff; padding: 7px 10px; cursor: pointer; }
+.talk-alert-main { display: flex; align-items: center; gap: 6px; }
+.talk-alert-main b { font-size: 13px; }
+.talk-alert-kind { font-size: 10.5px; font-weight: 700; color: var(--blue-ink); background: #eef2fd; border-radius: 3px; padding: 0 5px; }
+.talk-alert-at { margin-left: auto; font-size: 11px; color: var(--muted); }
+.talk-alert-preview { font-size: 12px; color: var(--ink-2); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (max-width: 1100px) {
+  .tt-grid { grid-template-columns: 240px minmax(0, 1fr); }
+  .tt-side { grid-column: 1 / -1; }
+  .tt-side-body { max-height: none; display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+  .tt-side-title { grid-column: 1 / -1; }
+}
+@media (max-width: 860px) {
+  .tt-sim-input { grid-template-columns: minmax(0, 1fr) auto; }
+  .tt-sim-input #ttSimOrder { display: none; }
+  .tt-grid { grid-template-columns: 1fr; min-height: 0; }
+  .tt-grid[data-pane="list"] .tt-main, .tt-grid[data-pane="list"] .tt-side { display: none; }
+  .tt-grid[data-pane="thread"] .tt-list { display: none; }
+  .tt-back { display: inline-flex; }
+  .tt-msgs { max-height: min(40vh, 320px); }
+  .tt-msg { max-width: 88%; }
+  .tt-side-body { display: block; }
+  .talk-alert { top: 62px; }
+  .talk-alert-title { font-size: 17px; }
+}
+
+/* 하단 탭이 7개(톡톡 추가)가 되어도 390px 에서 넘치지 않게: 7칸을 똑같이 나눠 갖는다 */
+@media (max-width: 900px) {
+  .tabbar { overflow: hidden; padding-right: 2px; }
+  .tabbtn { flex: 1 1 0; min-width: 0; padding: 7px 1px 6px; font-size: 10px; letter-spacing: -0.02em; gap: 2px; }
+  .tabbtn span, .tabbtn-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .tabbtn svg { width: 18px; height: 18px; }
+}
+@media (max-width: 400px) {
+  .tabbtn { font-size: 9.5px; padding: 7px 0 6px; }
+  .tabbtn svg { width: 17px; height: 17px; }
+}

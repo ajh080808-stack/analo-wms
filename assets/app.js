@@ -30,6 +30,11 @@ import {
   shipmentsToAlerts, logsToAlerts, mergeAlerts, ackAlert, alertHeadline, tabTitle, alertLine,
   alertKindLabel, isSaleKind, saleCount, dispatchRefusalKind, refusalWarning
 } from './lib/salealert.js?v=20261217l';
+import {
+  intentLabel, riskLabel, draftText, draftBadge, canSend, shippingChip, threadRowLabel,
+  countUnread, filterThreads, shouldAlert, actionMessage,
+  fetchThreads, fetchThread, makeThreadDraft, simulate, draftAction, ackThread, seedSamples, fetchStatus
+} from './lib/talktalk.js?v=20261217m';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -221,7 +226,7 @@ function rpcErrorText(res) {
   return map[res.error] || String(res.error || '잠시 후 다시 시도하세요');
 }
 
-const PERM_TABS = { outbound: 'can_outbound', bot: 'can_outbound', inbound: 'can_inbound', accounts: 'is_admin' };
+const PERM_TABS = { outbound: 'can_outbound', bot: 'can_outbound', talktalk: 'can_outbound', inbound: 'can_inbound', accounts: 'is_admin' };
 
 function viewAllowed(view) {
   const need = PERM_TABS[view];
@@ -229,7 +234,7 @@ function viewAllowed(view) {
 }
 
 function firstAllowedView() {
-  const order = ['outbound', 'bot', 'inbound', 'stock', 'logs', 'accounts', 'settings'];
+  const order = ['outbound', 'bot', 'talktalk', 'inbound', 'stock', 'logs', 'accounts', 'settings'];
   for (let i = 0; i < order.length; i++) if (viewAllowed(order[i])) return order[i];
   return 'settings';
 }
@@ -655,6 +660,7 @@ function renderSaleAlerts() {
   const box = $('#saleAlert');
   const list = ST.alerts || [];
   document.title = tabTitle(list, BASE_TITLE);
+  if (typeof applyTitle === 'function') applyTitle();
   if (!box) return;
   if (!list.length) {
     box.hidden = true;
@@ -937,18 +943,642 @@ function batchList() {
   return Array.from(set).sort().reverse();
 }
 
+
+/* ---------------- 💬 톡톡 AI (네이버 톡톡 반자동 답변) ----------------
+   서버(analo-sync /wms/talktalk)가 만든 AI 초안을 보여 주고, 사람이 고쳐서 복사하거나 보낸다.
+   - AI는 절대 자동 전송하지 않는다. [복사하고 완료] 또는 [바로 보내기](챗봇 토큰 필요)만.
+   - 새 문의는 [확인]을 누르기 전까지 배너·탭 제목에서 사라지지 않는다.
+   - 샘플·시뮬레이터는 알림을 울리지 않는다.
+   재고·금액은 이 화면에서 바뀌지 않는다(서버도 읽기만 한다). */
+
+const TT = {
+  filter: 'UNREAD',
+  threads: [],
+  unread: 0,
+  status: null,
+  currentId: '',
+  detail: null,
+  draftValue: '',
+  busy: false,
+  simBusy: false,
+  simResult: null,
+  loaded: false,
+  pollTimer: null,
+  seen: new Set(),
+  pane: 'list'
+};
+
+function ttSyncUrl() { return (cfg && cfg.syncUrl) || ''; }
+
+async function ttToken() {
+  if (!ST.client) return '';
+  try {
+    const res = await ST.client.auth.getSession();
+    return (res && res.data && res.data.session && res.data.session.access_token) || '';
+  } catch (e) { return ''; }
+}
+
+/* lib 의 call() 은 token 문자열을 받는다. 호출 직전에 토큰을 붙여 넘긴다. */
+async function ttCall(fn, ...args) {
+  if (!ttSyncUrl()) {
+    toast('서버 주소가 설정되지 않았습니다(assets/config.js)', 'err', 4000);
+    return { ok: false, status: 0, code: 'no_sync_url', message: '서버 주소가 설정되지 않았습니다' };
+  }
+  const token = await ttToken();
+  return fn({ syncUrl: ttSyncUrl(), token: token, fetchImpl: fetch }, ...args);
+}
+
+function ttToastResult(res, okText) {
+  if (res && res.ok) {
+    toast(okText || actionMessage(res.body || {}), 'ok', 2600);
+    sndOk();
+    return true;
+  }
+  toast((res && res.message) || '처리하지 못했습니다', 'err', 4200);
+  sndErr();
+  return false;
+}
+
+function paintTtDots() {
+  const on = TT.unread > 0;
+  ['#tabTalkDot', '#tabTalkDotM'].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.classList.toggle('on', on);
+  });
+}
+
+/* 탭 제목: 판매 알림(renderSaleAlerts)과 톡톡 미확인을 함께 표시한다. */
+function applyTitle() {
+  const saleTitle = tabTitle(ST.alerts || [], BASE_TITLE);
+  const suffix = TT.unread > 0 ? '(' + TT.unread + ') 톡톡' : '';
+  if (saleTitle === BASE_TITLE) {
+    document.title = suffix ? '💬 ' + suffix + ' · ' + BASE_TITLE : BASE_TITLE;
+  } else {
+    document.title = suffix ? saleTitle + ' · ' + suffix : saleTitle;
+  }
+}
+
+function renderTalkAlert() {
+  const box = $('#talkAlert');
+  const list = (TT.threads || []).filter((t) => t && t.ack_status === 'UNREAD' && !t.is_sample);
+  TT.unread = list.length;
+  paintTtDots();
+  applyTitle();
+  if (!box) return;
+  if (!list.length) {
+    box.hidden = true;
+    box.innerHTML = '';
+    return;
+  }
+  const rows = list.slice(0, 5).map((t) => {
+    const row = threadRowLabel(t);
+    return '<li class="talk-alert-row" data-tt-open="' + esc(t.thread_id) + '">' +
+      '<div class="talk-alert-main"><b>' + esc(row.name) + '</b>' +
+      '<span class="talk-alert-kind">' + esc(row.intent) + '</span>' +
+      '<span class="talk-alert-at mono">' + esc(row.age) + '</span></div>' +
+      '<div class="talk-alert-preview">' + esc(row.preview || '아직 초안이 없습니다') + '</div>' +
+      '</li>';
+  }).join('');
+  box.hidden = false;
+  box.innerHTML = '<div class="talk-alert-card" role="alertdialog" aria-label="새 톡톡 문의">' +
+    '<div class="talk-alert-head">' +
+      '<div><div class="talk-alert-title">💬 새 톡톡 문의 ' + list.length + '건</div>' +
+      '<div class="talk-alert-sub">답변을 보내거나 확인을 누르기 전까지 사라지지 않습니다</div></div>' +
+      '<button class="btn small primary" type="button" data-tt-go="1">첫 문의 열기</button>' +
+    '</div>' +
+    '<ul class="talk-alert-rows">' + rows + '</ul>' +
+    '</div>';
+}
+
+function bindTalkAlert() {
+  const box = $('#talkAlert');
+  if (!box) return;
+  box.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-tt-go]')) {
+      const first = (TT.threads || []).find((t) => t.ack_status === 'UNREAD' && !t.is_sample);
+      if (first) { setView('talktalk'); await ttSelect(first.thread_id); }
+      return;
+    }
+    const row = e.target.closest('[data-tt-open]');
+    if (row) {
+      setView('talktalk');
+      await ttSelect(row.dataset.ttOpen);
+    }
+  });
+}
+
+async function loadTalktalk(quiet) {
+  if (TT.busy) return;
+  TT.busy = true;
+  try {
+    const res = await ttCall(fetchThreads, '');
+    if (!res.ok) {
+      if (!quiet) toast(res.message || '톡톡 문의를 불러오지 못했습니다', 'err', 4200);
+      TT.loaded = true;
+      return;
+    }
+    const body = res.body || {};
+    TT.threads = body.threads || [];
+    TT.status = { shipping: body.shipping, webhook_ready: body.webhook_ready, send_ready: body.send_ready, ai_ready: body.ai_ready };
+    TT.loaded = true;
+    /* 처음 보는 미확인 문의만 알림(샘플·이미 본 건 제외) */
+    const fresh = TT.threads.filter((t) => shouldAlert(t, TT.seen));
+    fresh.forEach((t) => TT.seen.add(String(t.thread_id)));
+    if (fresh.length) {
+      sndComplete(); buzz([40, 40, 40]);
+      if (notificationsAllowed()) {
+        showDesktopNotification({
+          view: 'talktalk',
+          badge: '💬',
+          title: '새 톡톡 문의 ' + fresh.length + '건',
+          body: (fresh[0].display_name || '고객') + ' · ' + intentLabel(fresh[0].intent),
+          requireInteraction: true,
+          tag: 'talktalk-' + fresh[0].thread_id
+        });
+      }
+    }
+    renderTalkAlert();
+    if (ST.view === 'talktalk') renderTalktalk();
+  } finally {
+    TT.busy = false;
+  }
+}
+
+async function ttSelect(threadId) {
+  if (!threadId) return;
+  TT.currentId = threadId;
+  TT.pane = 'thread';
+  const grid = $('#ttGrid');
+  if (grid) grid.dataset.pane = 'thread';
+  const res = await ttCall(fetchThread, threadId);
+  if (!res.ok) {
+    toast(res.message || '문의를 불러오지 못했습니다', 'err', 4000);
+    return;
+  }
+  TT.detail = res.body || {};
+  TT.draftValue = draftText(TT.detail.draft);
+  renderTalktalk();
+  const ta = $('[data-tt-text]');
+  if (ta && !isTouch()) setTimeout(() => { try { ta.focus(); } catch (e) {} }, 40);
+}
+
+function ttShippingHtml(shipping) {
+  const chip = shippingChip(shipping);
+  return '<span class="tt-chip ' + esc(chip.tone) + '" title="' + esc(chip.detail || '') + '">' + esc(chip.text) + '</span>';
+}
+
+function renderTalktalkStatus() {
+  const st = TT.status || {};
+  const ship = $('#ttShipping');
+  if (ship) {
+    const chip = shippingChip(st.shipping);
+    ship.className = 'tt-chip ' + chip.tone;
+    ship.textContent = chip.text;
+    ship.title = chip.detail || '';
+  }
+  const wh = $('#ttWebhookChip');
+  if (wh) {
+    wh.textContent = st.webhook_ready ? '웹훅 연결됨' : '웹훅 미연결';
+    wh.className = 'tt-chip ' + (st.webhook_ready ? 'ok' : 'dim');
+    wh.title = st.webhook_ready ? '네이버 톡톡 챗봇 웹훅이 등록되어 문의가 자동으로 들어옵니다'
+      : '아직 파트너센터에 웹훅을 등록하지 않았습니다. 지금은 즉시 체험과 샘플로만 쓸 수 있습니다';
+  }
+  const sd = $('#ttSendChip');
+  if (sd) {
+    sd.textContent = st.send_ready ? '보내기 연결됨' : '보내기 미연결';
+    sd.className = 'tt-chip ' + (st.send_ready ? 'ok' : 'dim');
+    sd.title = st.send_ready ? '챗봇 보내기 API 토큰이 있어 [바로 보내기]가 동작합니다'
+      : '챗봇 보내기 토큰이 없어 [바로 보내기] 대신 복사해서 파트너센터에 붙여넣습니다';
+  }
+}
+
+function renderTalktalk() {
+  renderTalktalkStatus();
+  renderTalktalkList();
+  renderTalktalkThread();
+}
+
+function renderTalktalkList() {
+  const box = $('#ttRows');
+  if (!box) return;
+  const rows = filterThreads(TT.threads, TT.filter);
+  const meta = $('#ttListMeta');
+  if (meta) {
+    const unread = countUnread(TT.threads);
+    meta.textContent = TT.filter === 'SAMPLE'
+      ? '샘플 ' + rows.length + '건 (알림 없음)'
+      : (unread ? '미확인 ' + unread + '건 · ' : '') + '전체 ' + TT.threads.length + '건';
+  }
+  if (!TT.loaded) {
+    box.innerHTML = '<div class="tt-empty">불러오는 중...</div>';
+    return;
+  }
+  if (!rows.length) {
+    box.innerHTML = '<div class="tt-empty">' +
+      (TT.filter === 'UNREAD' ? '미확인 문의가 없습니다.<br><span class="dim small">아래 즉시 체험으로 초안을 시험해 보세요</span>'
+        : '문의가 없습니다.<br><span class="dim small">[샘플 불러오기]로 실제 상담 예시를 볼 수 있습니다</span>') +
+      '</div>';
+    return;
+  }
+  box.innerHTML = rows.map((t) => {
+    const row = threadRowLabel(t);
+    const active = t.thread_id === TT.currentId;
+    return '<button class="tt-row' + (active ? ' active' : '') + (row.unread ? ' unread' : '') + '" type="button" role="listitem"' +
+      ' data-tt-thread="' + esc(t.thread_id) + '">' +
+      '<div class="tt-row-top">' +
+        (row.unread ? '<span class="tt-badge-new">NEW</span>' : '') +
+        (row.sample ? '<span class="tt-badge-sample">샘플</span>' : '') +
+        (row.locked ? '<span class="tt-badge-lock">사람</span>' : '') +
+        '<b class="tt-row-name">' + esc(row.name) + '</b>' +
+        '<span class="tt-row-age mono">' + esc(row.age) + '</span>' +
+      '</div>' +
+      '<div class="tt-row-mid"><span class="tt-kind">' + esc(row.intent) + '</span>' +
+        (row.draftStatus === 'copied' ? '<span class="tt-state">복사함</span>' : '') +
+        (row.draftStatus === 'sent' ? '<span class="tt-state sent">보냄</span>' : '') +
+        (row.draftStatus === 'discarded' ? '<span class="tt-state">버림</span>' : '') +
+      '</div>' +
+      '<div class="tt-row-preview">' + esc(row.preview || '아직 초안이 없습니다') + '</div>' +
+    '</button>';
+  }).join('');
+}
+
+function renderTalktalkThread() {
+  const head = $('#ttThreadHead');
+  const msgsBox = $('#ttMsgs');
+  const draftBox = $('#ttDraft');
+  const sideBox = $('#ttSide');
+  if (!head || !msgsBox || !draftBox || !sideBox) return;
+  const d = TT.detail;
+  if (!d || !d.thread) {
+    head.innerHTML = '<button class="btn ghost small tt-back" id="btnTtBack" type="button">목록</button>' +
+      '<span class="dim small">왼쪽에서 문의를 고르세요</span>';
+    msgsBox.innerHTML = '<div class="tt-empty">문의를 고르면 대화와 AI 초안이 나옵니다</div>';
+    draftBox.innerHTML = '';
+    sideBox.innerHTML = '<div class="tt-empty small">주문이 연결되면 수령일·재고가 여기에 보입니다</div>';
+    return;
+  }
+  const t = d.thread;
+  head.innerHTML = '<button class="btn ghost small tt-back" id="btnTtBack" type="button">목록</button>' +
+    '<div class="tt-head-main"><b>' + esc(t.display_name || '이름 없음') + '</b>' +
+      (t.is_sample ? '<span class="tt-badge-sample">샘플</span>' : '') +
+      '<span class="tt-kind">' + esc(intentLabel(t.intent)) + '</span>' +
+      (t.ai_locked ? '<span class="tt-badge-lock">AI 중지 · 사람 전담</span>' : '') +
+    '</div>' +
+    '<div class="tt-head-right">' + ttShippingHtml(d.shipping) + '</div>';
+
+  const msgs = d.messages || [];
+  msgsBox.innerHTML = msgs.length ? msgs.map((m) => {
+    const mine = m.direction === 'OUT' || m.direction === 'ECHO';
+    const who = m.sender === 'human_center' ? '파트너센터' : mine ? '판매자' : '고객';
+    return '<div class="tt-msg ' + (mine ? 'out' : 'in') + '">' +
+      '<div class="tt-msg-who">' + esc(who) + (m.at ? ' · ' + esc(String(m.at).slice(5, 16).replace('T', ' ')) : '') + '</div>' +
+      '<div class="tt-msg-body">' + esc(m.body || '') + '</div>' +
+    '</div>';
+  }).join('') : '<div class="tt-empty">대화 내용이 없습니다</div>';
+  msgsBox.scrollTop = msgsBox.scrollHeight;
+
+  renderTalktalkDraft();
+  renderTalktalkSide();
+}
+
+function renderTalktalkDraft() {
+  const box = $('#ttDraft');
+  if (!box) return;
+  const d = TT.detail || {};
+  const draft = d.draft || {};
+  const hasDraft = Boolean(draft && (draft.draft_id || draft.draft_text));
+  const badge = hasDraft ? draftBadge(draft) : { level: 'none', label: '초안 없음', detail: '' };
+  const chips = (draft.policy_ids || []).map((pid) => {
+    const p = (draft.evidence_refs || []).find((e) => e.policy_id === pid) || {};
+    return '<span class="tt-pol" title="' + esc(p.title || '') + '">' + esc(pid) + (p.title ? ' ' + esc(p.title) : '') + '</span>';
+  }).join('');
+  const risks = (draft.risk_flags || []).map((f) => '<span class="tt-risk">' + esc(riskLabel(f)) + '</span>').join('');
+  const send = canSend(Object.assign({}, draft, { edited_text: TT.draftValue }), Boolean(d.send_ready));
+
+  box.innerHTML =
+    '<div class="tt-draft-head">' +
+      '<span class="tt-signal ' + esc(badge.level) + '">' + esc(badge.label) + '</span>' +
+      '<span class="tt-draft-kind">' + esc(intentLabel(draft.intent)) + (draft.reply_mode ? ' · ' + esc(draft.reply_mode) : '') +
+        (draft.model ? ' · ' + esc(draft.model) : '') + '</span>' +
+      '<span class="tt-draft-len mono">' + esc(String(TT.draftValue || '').length) + '자</span>' +
+      '<span class="spacer"></span>' +
+      (draft.latency_ms ? '<span class="dim small mono">' + esc(Math.round(draft.latency_ms / 100) / 10) + '초</span>' : '') +
+    '</div>' +
+    (badge.detail ? '<div class="tt-warn ' + esc(badge.level) + '">' + esc(badge.detail) + '</div>' : '') +
+    (risks ? '<div class="tt-risks">' + risks + '</div>' : '') +
+    (hasDraft
+      ? '<textarea class="tt-text" data-tt-text rows="3" placeholder="여기에 초안이 나옵니다">' + esc(TT.draftValue) + '</textarea>'
+      : '<div class="tt-empty small">아직 초안이 없습니다. [초안 만들기]를 누르세요</div>') +
+    '<div class="tt-pols">' + (chips || '<span class="dim small">근거 규정 없음</span>') + '</div>' +
+    '<div class="tt-actions">' +
+      '<button class="btn small" type="button" data-tt-act="regen" ' + (hasDraft ? '' : 'hidden') + '>다시 생성</button>' +
+      '<button class="btn small" type="button" data-tt-act="make" ' + (hasDraft ? 'hidden' : '') + '>초안 만들기</button>' +
+      '<button class="btn small primary" type="button" data-tt-act="copy">복사하고 완료</button>' +
+      '<button class="btn small" type="button" data-tt-act="send" ' + (send.ok ? '' : 'disabled') +
+        ' title="' + esc(send.ok ? '톡톡으로 바로 보냅니다' : send.reason) + '">바로 보내기</button>' +
+      '<span class="spacer"></span>' +
+      '<button class="btn small ghost" type="button" data-tt-act="discard" ' + (hasDraft ? '' : 'hidden') + '>초안 버리기</button>' +
+    '</div>' +
+    (send.ok ? '' : '<div class="tt-send-note">' + esc(send.reason) + '</div>');
+}
+
+function renderTalktalkSide() {
+  const box = $('#ttSide');
+  if (!box) return;
+  const d = TT.detail || {};
+  const o = d.order || {};
+  const t = d.thread || {};
+  const rows = [];
+  if (o.order_no) rows.push(['주문', o.order_no]);
+  if (o.product_name) rows.push(['상품', o.product_name]);
+  if (o.order_status) rows.push(['상태', o.order_status]);
+  if (o.tracking_no) rows.push(['송장', o.tracking_no]);
+  if (o.ordered_at) rows.push(['주문일', String(o.ordered_at).replace('T', ' ').slice(0, 16)]);
+  if (o.stock_qty !== undefined && o.stock_qty !== null) rows.push(['재고', o.stock_qty + '개']);
+  let warranty = '';
+  if (o.warranty_status === 'WITHIN') {
+    warranty = '<div class="tt-warranty ok">무상 A/S 가능 · 수령 후 ' + esc(String(o.warranty_days_left)) + '일 남음' +
+      '<span class="dim small">수령일 ' + esc(String(o.delivered_at || '').slice(0, 10)) + '</span></div>';
+  } else if (o.warranty_status === 'EXPIRED') {
+    warranty = '<div class="tt-warranty warn">무상 A/S 30일 지남 (유상)' +
+      '<span class="dim small">수령일 ' + esc(String(o.delivered_at || '').slice(0, 10)) + '</span></div>';
+  } else {
+    warranty = '<div class="tt-warranty dim">수령일 확인 안 됨 · 무상 여부 단정 금지</div>';
+  }
+  box.innerHTML =
+    '<div class="tt-side-title">주문 정보</div>' +
+    (rows.length
+      ? '<div class="tt-kv">' + rows.map((r) => '<div><span>' + esc(r[0]) + '</span><b>' + esc(String(r[1])) + '</b></div>').join('') + '</div>'
+      : '<div class="tt-empty small">연결된 주문이 없습니다.<br>고객이 주문번호를 알려주면 자동으로 붙습니다</div>') +
+    warranty +
+    '<div class="tt-side-title">고객</div>' +
+    '<div class="tt-kv">' +
+      '<div><span>이름</span><b>' + esc(t.display_name || '-') + '</b></div>' +
+      (o.recipient && o.recipient !== t.display_name ? '<div><span>수하인</span><b>' + esc(o.recipient) + '</b></div>' : '') +
+      (o.recipient_phone ? '<div><span>연락처</span><b>' + esc(o.recipient_phone) + '</b></div>' : '') +
+      '<div><span>최근 메시지</span><b>' + esc(formatTtAt(t.last_message_at)) + '</b></div>' +
+    '</div>' +
+    (t.ai_locked ? '<div class="tt-warn blocked">AI가 멈춰 있습니다. 직접 답변하세요</div>' : '') +
+    '<div class="tt-side-note dim small">초안은 AI가 만들고 전송은 사람이 누릅니다. 주소·계좌는 초안에 넣지 않습니다.</div>';
+}
+
+function formatTtAt(iso) {
+  if (!iso) return '-';
+  return String(iso).replace('T', ' ').slice(5, 16);
+}
+
+async function ttDraftAction(action) {
+  const d = TT.detail || {};
+  const draft = d.draft || {};
+  const threadId = (d.thread || {}).thread_id || '';
+  if (action === 'make') {
+    if (!threadId) return;
+    toast('초안을 만드는 중입니다...', 'ok', 1600);
+    const res = await ttCall(makeThreadDraft, threadId);
+    if (ttToastResult(res, '초안을 만들었습니다')) await ttSelect(threadId);
+    return;
+  }
+  if (!draft.draft_id) { toast('초안이 없습니다', 'err'); return; }
+  if (action === 'copy') {
+    const text = String(TT.draftValue || '').trim();
+    if (!text) { toast('보낼 문장이 비어 있습니다', 'err'); return; }
+    let copied = false;
+    try { await navigator.clipboard.writeText(text); copied = true; } catch (e) { copied = false; }
+    if (!copied) {
+      const ta = $('[data-tt-text]');
+      if (ta) { ta.focus(); ta.select(); }
+      toast('복사 권한이 없어 문장을 선택해 두었습니다. Ctrl+C 로 복사하세요', 'err', 4200);
+      return;
+    }
+    const res = await ttCall(draftAction, draft.draft_id, 'copied', text);
+    if (ttToastResult(res, '복사했습니다. 파트너센터에 붙여넣어 보내세요')) {
+      await loadTalktalk(true);
+      await ttSelect(threadId);
+    }
+    return;
+  }
+  if (action === 'discard') {
+    const ok = await confirmModal({
+      title: '초안 버리기', sub: (d.thread || {}).display_name || '',
+      message: '이 AI 초안을 버릴까요?', detail: '버려도 문의는 목록에 남습니다. 고객에게는 아무것도 전송되지 않습니다.',
+      okText: '버리기', danger: true
+    });
+    if (!ok) return;
+    const res = await ttCall(draftAction, draft.draft_id, 'discard', '');
+    if (ttToastResult(res, '초안을 버렸습니다')) { await loadTalktalk(true); await ttSelect(threadId); }
+    return;
+  }
+  if (action === 'regen') {
+    const res = await ttCall(draftAction, draft.draft_id, 'regenerate', '');
+    if (ttToastResult(res, '초안을 다시 만들었습니다')) {
+      await loadTalktalk(true);
+      await ttSelect(threadId);
+    }
+    return;
+  }
+  if (action === 'send') {
+    const text = String(TT.draftValue || '').trim();
+    const ok = await confirmModal({
+      title: '톡톡으로 보내기',
+      sub: (d.thread || {}).display_name || '',
+      message: '이 문장을 고객에게 바로 보낼까요?',
+      detail: text,
+      okText: '보내기'
+    });
+    if (!ok) return;
+    TT.busy = true;
+    const res = await ttCall(draftAction, draft.draft_id, 'sent', text);
+    TT.busy = false;
+    if (res && res.ok) {
+      toast('톡톡으로 보냈습니다', 'ok', 2600);
+      sndComplete();
+      await loadTalktalk(true);
+      await ttSelect(threadId);
+    } else if (res && res.code === 'no_chatbot_token') {
+      toast(res.message || '챗봇 토큰이 없습니다', 'err', 4600);
+    } else {
+      toast((res && res.message) || '보내지 못했습니다', 'err', 4600);
+      sndErr();
+    }
+  }
+}
+
+function ttDraftCardHtml(payload, opts) {
+  const o = opts || {};
+  const draft = payload || {};
+  const badge = draftBadge(draft);
+  const risks = (draft.risk_flags || []).map((f) => '<span class="tt-risk">' + esc(riskLabel(f)) + '</span>').join('');
+  const pol = draft.policy ? '<span class="tt-pol">' + esc(draft.policy.policy_id) + ' ' + esc(draft.policy.title || '') + '</span>' : '';
+  const text = draftText(draft);
+  return '<div class="tt-sim-card">' +
+    '<div class="tt-draft-head">' +
+      '<span class="tt-signal ' + esc(badge.level) + '">' + esc(badge.label) + '</span>' +
+      '<span class="tt-draft-kind">' + esc(intentLabel(draft.intent)) + (draft.reply_mode ? ' · ' + esc(draft.reply_mode) : '') +
+        ' · ' + esc(draft.model || '-') + '</span>' +
+      '<span class="spacer"></span>' +
+      '<span class="dim small mono">' + esc(String(draft.latency_ms || draft.elapsed_ms || 0)) + 'ms</span>' +
+    '</div>' +
+    (badge.detail ? '<div class="tt-warn ' + esc(badge.level) + '">' + esc(badge.detail) + '</div>' : '') +
+    (risks ? '<div class="tt-risks">' + risks + '</div>' : '') +
+    '<div class="tt-sim-text" data-tt-simtext>' + esc(text || '(초안 없음)') + '</div>' +
+    '<div class="tt-pols">' + (pol || '<span class="dim small">근거 규정 없음</span>') +
+      '<span class="tt-chip ' + esc(shippingChip(draft.shipping).tone) + '">' + esc(shippingChip(draft.shipping).text) + '</span>' +
+      '<span class="dim small">글자 ' + esc(String(text.length)) + '자 · 가운뎃점 ' + esc(String((text.match(/·/g) || []).length)) + '개</span>' +
+    '</div>' +
+    '<div class="tt-actions"><button class="btn small" type="button" data-tt-simcopy>문장 복사</button>' +
+      (o.reuse ? '<button class="btn small primary" type="button" data-tt-simagain>다시 뽑기</button>' : '') +
+    '</div>' +
+  '</div>';
+}
+
+async function runSimulate() {
+  const input = $('#ttSimInput');
+  const order = $('#ttSimOrder');
+  const box = $('#ttSimResult');
+  const q = String((input && input.value) || '').trim();
+  if (!q) { toast('고객 질문을 입력하세요', 'err'); if (input) input.focus(); return; }
+  if (TT.simBusy) return;
+  TT.simBusy = true;
+  const btn = $('#btnTtSim');
+  if (btn) { btn.disabled = true; btn.textContent = '만드는 중...'; }
+  if (box) { box.hidden = false; box.innerHTML = '<div class="tt-empty small">AI가 아날로 말투로 초안을 만드는 중입니다... (1~3초)</div>'; }
+  try {
+    const res = await ttCall(simulate, q, (order && order.value) || '');
+    if (!res.ok) {
+      if (box) box.innerHTML = '<div class="tt-warn blocked">' + esc(res.message || '초안을 만들지 못했습니다') + '</div>';
+      sndErr();
+      return;
+    }
+    TT.simResult = res.body || {};
+    if (box) {
+      box.hidden = false;
+      box.innerHTML = '<div class="tt-sim-q">고객: ' + esc(q) + '</div>' +
+        ttDraftCardHtml(TT.simResult.draft || {}, { reuse: true });
+    }
+    sndOk();
+  } finally {
+    TT.simBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = '초안 뽑기'; }
+  }
+}
+
+async function seedTalktalkSamples() {
+  const ok = await confirmModal({
+    title: '과거 상담 샘플 불러오기',
+    message: '실제 상담에서 가져온 샘플 6건을 미리보기로 넣을까요?',
+    detail: '이름·연락처는 지웠고, 알림(배너)은 울리지 않습니다. 언제든 [샘플] 필터에서 볼 수 있습니다.',
+    okText: '불러오기'
+  });
+  if (!ok) return;
+  const res = await ttCall(seedSamples, 6);
+  if (ttToastResult(res, '샘플 6건을 넣었습니다')) {
+    TT.filter = 'SAMPLE';
+    $$('#ttFilters button').forEach((b) => b.classList.toggle('active', b.dataset.ttFilter === 'SAMPLE'));
+    await loadTalktalk(true);
+    renderTalktalk();
+  }
+}
+
+function bindTalktalkUI() {
+  const simBoxEl = $('#ttSim');
+  if (simBoxEl) {
+    /* 좁은 화면에서는 즉시 체험을 접어 두고, 펼치면 그대로 쓸 수 있게 한다. */
+    if (window.matchMedia && window.matchMedia('(max-width: 860px)').matches) simBoxEl.open = false;
+    simBoxEl.addEventListener('toggle', () => {
+      if (simBoxEl.open) setTimeout(focusScan, 40);
+    });
+  }
+  const sim = $('#btnTtSim');
+  if (sim) sim.addEventListener('click', runSimulate);
+  const simInput = $('#ttSimInput');
+  if (simInput) simInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runSimulate(); } });
+  const chips = $('#ttSimChips');
+  if (chips) chips.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tt-q]');
+    if (!b) return;
+    const input = $('#ttSimInput');
+    if (input) input.value = b.dataset.ttQ;
+    runSimulate();
+  });
+  const seed = $('#btnTtSeed');
+  if (seed) seed.addEventListener('click', seedTalktalkSamples);
+  const refresh = $('#btnTtRefresh');
+  if (refresh) refresh.addEventListener('click', () => loadTalktalk(false));
+  const filters = $('#ttFilters');
+  if (filters) filters.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tt-filter]');
+    if (!b) return;
+    TT.filter = b.dataset.ttFilter;
+    $$('#ttFilters button').forEach((x) => x.classList.toggle('active', x === b));
+    renderTalktalkList();
+  });
+  const rows = $('#ttRows');
+  if (rows) rows.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tt-thread]');
+    if (b) ttSelect(b.dataset.ttThread);
+  });
+  document.body.addEventListener('click', (e) => {
+    if (e.target.closest('#btnTtBack')) {
+      TT.pane = 'list';
+      const grid = $('#ttGrid');
+      if (grid) grid.dataset.pane = 'list';
+      TT.currentId = '';
+      renderTalktalkList();
+    }
+  });
+  const draftBox = $('#ttDraft');
+  if (draftBox) {
+    draftBox.addEventListener('input', (e) => {
+      if (e.target.matches('[data-tt-text]')) {
+        TT.draftValue = e.target.value;
+        const len = $('.tt-draft-len');
+        if (len) len.textContent = String(TT.draftValue.length) + '자';
+      }
+    });
+    draftBox.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-tt-act]');
+      if (b) ttDraftAction(b.dataset.ttAct);
+    });
+  }
+  const simBox = $('#ttSimResult');
+  if (simBox) simBox.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-tt-simagain]')) { runSimulate(); return; }
+    if (e.target.closest('[data-tt-simcopy]')) {
+      const el = $('[data-tt-simtext]', simBox);
+      const text = el ? el.textContent : '';
+      try { await navigator.clipboard.writeText(text); toast('초안 문장을 복사했습니다', 'ok'); }
+      catch (err) { toast('복사하지 못했습니다. 문장을 직접 선택해 주세요', 'err'); }
+    }
+  });
+  bindTalkAlert();
+  renderTalkAlert();
+}
+
+function startTalktalkWatch() {
+  if (TT.pollTimer) clearInterval(TT.pollTimer);
+  TT.pollTimer = setInterval(() => { quietTalktalkRefresh(); }, 20000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) quietTalktalkRefresh(); });
+}
+
+async function quietTalktalkRefresh() {
+  if (document.visibilityState === 'hidden') return;
+  if (!ST.perms) return;
+  await loadTalktalk(true);
+}
+
 /* ---------------- 화면 전환 ---------------- */
 
 function setView(view) {
   if (!viewAllowed(view)) view = firstAllowedView();
   ST.view = view;
-  ['outbound', 'bot', 'inbound', 'stock', 'logs', 'accounts', 'settings'].forEach((v) => {
+  ['outbound', 'bot', 'talktalk', 'inbound', 'stock', 'logs', 'accounts', 'settings'].forEach((v) => {
     const el = document.getElementById('view-' + v);
     if (el) el.hidden = v !== view;
   });
   $$('.tab').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   $$('.tabbtn').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   if (view === 'bot') { loadBot(false); }
+  if (view === 'talktalk') { loadTalktalk(false).then(() => { if (TT.currentId) ttSelect(TT.currentId); }); }
   if (view === 'logs') { refreshLogs().catch(() => {}); }
   if (view === 'inbound') { loadRecentIn().catch(() => {}); }
   if (view === 'settings') { fillSettings(); }
@@ -961,6 +1591,7 @@ function setView(view) {
 function renderCurrentView(quiet) {
   if (ST.view === 'outbound') { renderOutbound(); }
   else if (ST.view === 'bot') { renderBotPanel(); }
+  else if (ST.view === 'talktalk') { renderTalktalk(); }
   else if (ST.view === 'inbound') { renderInbound(); }
   else if (ST.view === 'stock') { renderStock(); }
   else if (ST.view === 'accounts') { renderAccounts(); }
@@ -4243,8 +4874,10 @@ async function handleLogin(event) {
 
 async function init() {
   bindGlobal();
+  bindTalktalkUI();
   startDayWatch();
   startBotWatch();
+  startTalktalkWatch();
   if (cfg.url && cfg.key && window.supabase) {
     ST.client = createWmsClient(cfg.url, cfg.key);
     ST.client.auth.onAuthStateChange((event) => {

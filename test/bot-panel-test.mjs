@@ -153,7 +153,7 @@ globalThis.window = { addEventListener() {} };
     && idxSrc.includes('id="botAutoCancel"') && idxSrc.includes('id="botNtfy"')
     && idxSrc.includes('id="botLogs"') && idxSrc.includes('id="botToday"'), 'index.html: 봇 패널·토글 3개·내역·오늘 건수');
   check(idxSrc.includes('id="btnPcNotify"') && idxSrc.includes('PC 알림 켜기'), 'index.html: PC 알림 버튼');
-  check(idxSrc.includes('styles.css?v=20261217l') && idxSrc.includes('app.js?v=20261217l'), 'index.html: 캐시 버전 20261217l');
+  check(idxSrc.includes('styles.css?v=20261217m') && idxSrc.includes('app.js?v=20261217m'), 'index.html: 캐시 버전 20261217m');
   check(appSrc.includes("from './lib/bot.js?v=20261217l'"), 'app.js: bot.js import(버전 i)');
   check(appSrc.includes('silent: true') && appSrc.includes('new Notification('), 'app.js: silent:true Notification');
   /* 2026-12-17 업그레이드: 확인 전까지 PC 알림이 사라지지 않도록 requireInteraction */
@@ -196,8 +196,8 @@ globalThis.window = { addEventListener() {} };
       'index.html: 탭 라벨 자동 발주(상단·하단)');
   }
   check(appSrc.includes("outbound: 'can_outbound', bot: 'can_outbound'")
-    && appSrc.includes("'outbound', 'bot', 'inbound', 'stock', 'logs', 'accounts', 'settings'"),
-    'app.js: 자동 발주 탭 권한(can_outbound)·화면 전환 목록');
+    && appSrc.includes("'outbound', 'bot', 'talktalk', 'inbound', 'stock', 'logs', 'accounts', 'settings'"),
+    'app.js: 자동 발주 탭 권한(can_outbound)·화면 전환 목록(톡톡 탭 포함)');
   check(appSrc.includes("else if (ST.view === 'bot') { renderBotPanel(); }")
     && appSrc.includes("if (view === 'bot') { loadBot(false); }"),
     'app.js: 자동 발주 탭 렌더·진입 시 갱신');
