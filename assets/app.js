@@ -1,23 +1,28 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217g';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217g';
-import { readFile } from './lib/import.js?v=20261217g';
-import { createLabelPrinter } from './lib/labels.js?v=20261217g';
-import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder, isAblyPackingReady, isAblyPackingWaiting, isAblyTrackingIssued, needsTracking } from './lib/active.js?v=20261217g';
-import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217g';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217h';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217h';
+import { readFile } from './lib/import.js?v=20261217h';
+import { createLabelPrinter } from './lib/labels.js?v=20261217h';
+import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder, isAblyPackingReady, isAblyPackingWaiting, isAblyTrackingIssued, needsTracking } from './lib/active.js?v=20261217h';
+import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217h';
 import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
-} from './lib/stockexcel.js?v=20261217g';
-import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217g';
-import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217g';
-import { buildLogenRows, buildLogenWorkbook, logenFileName, logenTargets, pruneLogenSelection, isLogenTarget } from './lib/logenexcel.js?v=20261217g';
-import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217g';
+} from './lib/stockexcel.js?v=20261217h';
+import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217h';
+import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217h';
+import { buildLogenRows, buildLogenWorkbook, logenFileName, logenTargets, pruneLogenSelection, isLogenTarget } from './lib/logenexcel.js?v=20261217h';
+import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217h';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
-} from './lib/auth.js?v=20261217g';
+} from './lib/auth.js?v=20261217h';
+import {
+  botSettingsWithDefaults, botActionLabel, botResultLabel, botResultKind, botOrderTail,
+  botSummary, countTodayBotActions, sortBotLogsDesc, maxBotLogId, maxShipmentId,
+  pickFreshBotLogs, pickFreshShipments, buildBotNotifications, buildShipmentNotification
+} from './lib/bot.js?v=20261217h';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -92,6 +97,10 @@ const CFG_KEY = 'analo.cfg.v1';
 const SET_KEY = 'analo.set.v1';
 const META_KEY = 'analo.meta.v1';
 const LOGEN_PICK_KEY = 'analo.logen.pick.v1';
+const BOT_OPEN_KEY = 'analo.botOpen.v1';
+const PC_NOTIFY_KEY = 'analo.pcNotify.v1';
+const LAST_NOTIFIED_BOT_KEY = 'analo.lastNotified.botLogId';
+const LAST_NOTIFIED_SHIP_KEY = 'analo.lastNotified.shipmentId';
 
 function readJson(key, fallback) {
   try {
@@ -156,6 +165,9 @@ const ST = {
   recentIn: [],
   importing: false
 };
+
+/* 자동 발주·취소 패널과 PC 데스크톱 알림 상태(마이그레이션 012) */
+ST.bot = { settings: null, logs: [], loaded: false, busy: false, error: null, open: false };
 
 let modalDepth = 0;
 
@@ -390,6 +402,8 @@ function applySnapshot(snap) {
   ST.shipments = snap.shipments || [];
   ST.items = snap.items || [];
   ST.returns = snap.returns || [];
+  /* 첫 로드(기준선 설정 전)에는 알림을 띄우지 않는다. 이후에 새 shipment_id 가 보이면 PC 알림. */
+  if (botBaselineReady) notifyNewShipments(ST.shipments);
 }
 
 async function initStore() {
@@ -414,6 +428,11 @@ async function initStore() {
     renderStoreError(e);
   }
   renderCurrentView();
+  /* 봇 설정·처리 내역 첫 로드. 기준선을 잡고(알림 0), 그 뒤부터 새 내역·새 주문만 알린다. */
+  botBaselineReady = false;
+  await loadBot(false);
+  if (!botBaselineReady) primeNotifyBaseline();
+  renderBotPanel();
 }
 
 function storeMode() { return ST.store ? ST.store.mode : 'off'; }
@@ -438,6 +457,278 @@ async function reload() {
   if (!ST.store) return;
   const snap = await ST.store.load();
   applySnapshot(snap);
+}
+
+/* ---------------- 자동 발주·취소 봇 패널 + PC 데스크톱 알림 (마이그레이션 012) ----------------
+   - 서버(analo-sync)가 20초마다 켜진 토글대로 발주확인·취소승인을 하고 결과를 bot_action_logs 에 남긴다.
+   - 화면은 20초 폴링·visibilitychange 에서 새 shipments(새 주문)와 새 bot_action_logs 를 감지해
+     소리 없는(silent:true) PC Notification 을 띄운다. 첫 로드에는 절대 띄우지 않는다(기준선 스냅샷). */
+
+let botBaselineReady = false;
+let botLastSeenLogId = 0;
+let botLastSeenShipmentId = 0;
+let botWatchTimer = null;
+let botPollBusy = false;
+
+(function initBotPanelOpen() {
+  let saved = null;
+  try { saved = localStorage.getItem(BOT_OPEN_KEY); } catch (e) {}
+  if (saved === '1') ST.bot.open = true;
+  else if (saved === '0') ST.bot.open = false;
+  else ST.bot.open = (window.innerWidth || 1024) >= 720;
+})();
+
+function primeNotifyBaseline() {
+  botLastSeenLogId = maxBotLogId(ST.bot.logs);
+  botLastSeenShipmentId = maxShipmentId(ST.shipments);
+  botBaselineReady = true;
+}
+
+function pcNotifyPref() {
+  try { return localStorage.getItem(PC_NOTIFY_KEY) === '1'; } catch (e) { return false; }
+}
+function notificationsSupported() {
+  return typeof window !== 'undefined' && ('Notification' in window) && window.isSecureContext !== false;
+}
+function notificationsAllowed() {
+  return notificationsSupported() && pcNotifyPref() && Notification.permission === 'granted';
+}
+function paintPcNotifyButton() {
+  const btn = $('#btnPcNotify');
+  if (!btn) return;
+  if (!notificationsSupported()) { btn.hidden = true; return; }
+  btn.hidden = false;
+  const perm = Notification.permission;
+  if (pcNotifyPref() && perm === 'granted') {
+    btn.className = 'pc-notify-btn on';
+    btn.textContent = 'PC 알림 켜짐';
+    btn.title = '새 주문과 자동 처리 결과를 소리 없이 PC로 알려 주고 있습니다. 누르면 끕니다.';
+  } else if (perm === 'denied') {
+    btn.className = 'pc-notify-btn blocked';
+    btn.textContent = 'PC 알림 차단됨';
+    btn.title = '브라우저 주소창 왼쪽 자물쇠 → 알림 → 허용으로 바꾼 뒤 새로고침하세요';
+  } else {
+    btn.className = 'pc-notify-btn';
+    btn.textContent = 'PC 알림 켜기';
+    btn.title = '새 주문과 자동 처리 결과를 소리 없이 PC 화면으로 알려줍니다';
+  }
+}
+async function togglePcNotify() {
+  if (!notificationsSupported()) { toast('이 브라우저는 PC 알림을 지원하지 않습니다', 'err', 3600); return; }
+  if (pcNotifyPref() && Notification.permission === 'granted') {
+    try { localStorage.setItem(PC_NOTIFY_KEY, '0'); } catch (e) {}
+    paintPcNotifyButton();
+    toast('PC 알림을 껐습니다', 'ok', 2000);
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    paintPcNotifyButton();
+    toast('브라우저 주소창 왼쪽 자물쇠 → 알림 → 허용으로 바꾼 뒤 새로고침해 주세요', 'err', 5600);
+    return;
+  }
+  let perm = Notification.permission;
+  if (perm !== 'granted') {
+    try { perm = await Notification.requestPermission(); } catch (e) { perm = Notification.permission; }
+  }
+  if (perm === 'granted') {
+    try { localStorage.setItem(PC_NOTIFY_KEY, '1'); } catch (e) {}
+    paintPcNotifyButton();
+    toast('PC 알림을 켰습니다. 새 주문과 자동 처리 결과를 소리 없이 알려 드립니다', 'ok', 3600);
+  } else {
+    paintPcNotifyButton();
+    toast('PC 알림 권한이 허용되지 않았습니다. 주소창 왼쪽 자물쇠 → 알림 → 허용으로 바꿔 주세요', 'err', 5600);
+  }
+}
+function showDesktopNotification(n) {
+  if (!n || !notificationsAllowed()) return false;
+  try {
+    new Notification(n.title, {
+      body: n.body || '',
+      silent: true,
+      icon: 'assets/icon.svg',
+      tag: n.tag || undefined
+    });
+    return true;
+  } catch (e) { return false; }
+}
+function readSharedId(key) {
+  try { return Number(localStorage.getItem(key) || '0') || 0; } catch (e) { return 0; }
+}
+function writeSharedId(key, value) {
+  try { localStorage.setItem(key, String(value)); } catch (e) {}
+}
+function notifyNewBotLogs(logs) {
+  const fresh = pickFreshBotLogs(logs, botLastSeenLogId);
+  if (!fresh.length) return;
+  const top = maxBotLogId(fresh);
+  botLastSeenLogId = Math.max(botLastSeenLogId, top);
+  if (!notificationsAllowed()) return;
+  // 여러 탭이 열려 있으면 이미 다른 탭이 알린 id 는 다시 띄우지 않는다.
+  if (top <= readSharedId(LAST_NOTIFIED_BOT_KEY)) return;
+  const notes = buildBotNotifications(fresh);
+  let sent = 0;
+  notes.forEach((n) => { if (showDesktopNotification(n)) sent += 1; });
+  if (sent > 0) writeSharedId(LAST_NOTIFIED_BOT_KEY, top);
+}
+function notifyNewShipments(shipments) {
+  const fresh = pickFreshShipments(shipments, botLastSeenShipmentId);
+  if (!fresh.length) return;
+  const top = maxShipmentId(fresh);
+  botLastSeenShipmentId = Math.max(botLastSeenShipmentId, top);
+  if (!notificationsAllowed()) return;
+  if (top <= readSharedId(LAST_NOTIFIED_SHIP_KEY)) return;
+  const note = buildShipmentNotification(fresh);
+  if (note && showDesktopNotification(note)) writeSharedId(LAST_NOTIFIED_SHIP_KEY, top);
+}
+async function loadBot(allowNotify) {
+  if (!ST.store || typeof ST.store.loadBot !== 'function') return;
+  try {
+    const res = await ST.store.loadBot();
+    ST.bot.settings = res.settings ? botSettingsWithDefaults(res.settings) : null;
+    ST.bot.logs = sortBotLogsDesc(res.logs || []);
+    ST.bot.loaded = true;
+    ST.bot.error = null;
+    if (allowNotify && botBaselineReady) {
+      notifyNewBotLogs(ST.bot.logs);
+    } else if (!botBaselineReady) {
+      botLastSeenLogId = maxBotLogId(ST.bot.logs);
+    }
+    renderBotPanel();
+  } catch (e) {
+    ST.bot.error = e;
+    renderBotPanel();
+  }
+}
+function renderBotPanel() {
+  const panel = $('#botPanel');
+  if (!panel) return;
+  const s = ST.bot.settings;
+  const logs = ST.bot.logs || [];
+  const sumEl = $('#botSum');
+  const dot = $('#botDot');
+  if (sumEl) sumEl.textContent = s ? botSummary(s) : (ST.bot.error ? '설정을 불러오지 못했습니다' : '불러오는 중');
+  const active = !!(s && (s.auto_confirm_enabled || s.auto_cancel_enabled));
+  if (dot) dot.className = 'bot-dot' + (active ? ' on' : '');
+  panel.classList.toggle('is-on', active);
+  panel.classList.toggle('busy', !!ST.bot.busy);
+  const counts = countTodayBotActions(logs, kstDateKey(), kstDateKey);
+  const todayEl = $('#botToday');
+  if (todayEl) todayEl.textContent = '오늘 자동 발주 ' + counts.confirm + '건 · 자동 취소 ' + counts.cancel + '건';
+  const toggle = $('#botToggle');
+  if (toggle) toggle.setAttribute('aria-expanded', ST.bot.open ? 'true' : 'false');
+  const body = $('#botBody');
+  if (body) body.hidden = !ST.bot.open;
+  const sc = s || botSettingsWithDefaults(null);
+  [['#botAutoConfirm', 'auto_confirm_enabled'], ['#botAutoCancel', 'auto_cancel_enabled'], ['#botNtfy', 'ntfy_enabled']].forEach(([sel, key]) => {
+    const el = $(sel);
+    if (el) { el.checked = !!sc[key]; el.disabled = !!ST.bot.busy; }
+  });
+  const logsEl = $('#botLogs');
+  const metaEl = $('#botLogsMeta');
+  if (metaEl) metaEl.textContent = logs.length ? '최근 ' + Math.min(logs.length, 30) + '건' : '';
+  if (!logsEl) return;
+  if (ST.bot.error) {
+    logsEl.innerHTML = '<li class="bot-empty">' + esc(ST.bot.error.message || '처리 내역을 불러오지 못했습니다') + '</li>';
+    return;
+  }
+  const shown = logs.filter((l) => l && l.status !== 'IN_PROGRESS').slice(0, 30);
+  if (!shown.length) {
+    logsEl.innerHTML = '<li class="bot-empty">아직 자동 처리 내역이 없습니다</li>';
+    return;
+  }
+  logsEl.innerHTML = shown.map((l) => {
+    const type = String(l.action_type || '');
+    const cls = type === 'AUTO_CONFIRM' ? 'confirm' : type === 'AUTO_CANCEL' ? 'cancel'
+      : (type === 'AUTO_CANCEL_SKIPPED' ? 'skip' : 'error');
+    const tail = botOrderTail(l.product_order_id);
+    const main = l.item_summary || l.message || (tail ? '주문 끝자리 ' + tail : '-');
+    const result = botResultLabel(l.status);
+    const kind = botResultKind(l.status);
+    const tailHtml = (tail && String(l.item_summary || '').indexOf(tail) === -1)
+      ? '<span class="bot-log-tail">주문 끝자리 ' + esc(tail) + '</span>' : '';
+    return '<li class="bot-log-row">' +
+      '<span class="bot-log-time mono">' + esc(fmtTime(l.created_at)) + '</span>' +
+      '<span class="bot-badge ' + cls + '">' + esc(botActionLabel(type)) + '</span>' +
+      '<span class="bot-log-main">' + esc(main) + tailHtml + '</span>' +
+      '<span class="bot-result ' + kind + '">' + esc(result) + '</span>' +
+      '</li>';
+  }).join('');
+}
+async function onBotSwitchChange(key, checked) {
+  if (!requirePerm('can_outbound')) { renderBotPanel(); return; }
+  if (ST.bot.busy || !ST.store || typeof ST.store.setBotSettings !== 'function') { renderBotPanel(); return; }
+  const cur = ST.bot.settings || botSettingsWithDefaults(null);
+  if (!!cur[key] === !!checked) return;
+  const labelMap = { auto_confirm_enabled: '자동 발주확인', auto_cancel_enabled: '자동 취소승인', ntfy_enabled: '휴대폰 알림' };
+  const label = labelMap[key] || key;
+  if (checked) {
+    const ok = await confirmModal({
+      title: label + ' 켜기',
+      message: key === 'ntfy_enabled'
+        ? '휴대폰(ntfy) 알림을 켭니다. 발주확인·취소승인·보류 결과를 휴대폰으로 받습니다.'
+        : '서버가 네이버 주문을 자동으로 ' + (key === 'auto_confirm_enabled' ? '발주확인' : '취소승인') + '합니다. PC 24H 봇이 꺼져 있는지 확인하세요.',
+      okText: '켜기'
+    });
+    if (!ok) { renderBotPanel(); return; }
+  }
+  ST.bot.busy = true;
+  renderBotPanel();
+  try {
+    const patch = {}; patch[key] = !!checked;
+    const res = await ST.store.setBotSettings(patch);
+    if (res && res.ok === false) {
+      toast(rpcErrorText(res), 'err', 5200);
+    } else if (res) {
+      ST.bot.settings = botSettingsWithDefaults(Object.assign({}, cur, {
+        auto_confirm_enabled: res.auto_confirm_enabled,
+        auto_cancel_enabled: res.auto_cancel_enabled,
+        ntfy_enabled: res.ntfy_enabled,
+        updated_at: res.updated_at
+      }));
+      toast(label + (checked ? ' 켬' : ' 끔'), 'ok', 1800);
+    }
+    await loadBot(false);
+  } catch (e) {
+    toast((e && e.message) ? e.message : '설정을 저장하지 못했습니다', 'err', 5200);
+  } finally {
+    ST.bot.busy = false;
+    renderBotPanel();
+  }
+}
+function bindBotUI() {
+  const toggle = $('#botToggle');
+  if (toggle) toggle.addEventListener('click', () => {
+    ST.bot.open = !ST.bot.open;
+    try { localStorage.setItem(BOT_OPEN_KEY, ST.bot.open ? '1' : '0'); } catch (e) {}
+    renderBotPanel();
+  });
+  const bind = (sel, key) => {
+    const el = $(sel);
+    if (el) el.addEventListener('change', (e) => { onBotSwitchChange(key, e.target.checked); });
+  };
+  bind('#botAutoConfirm', 'auto_confirm_enabled');
+  bind('#botAutoCancel', 'auto_cancel_enabled');
+  bind('#botNtfy', 'ntfy_enabled');
+  const btn = $('#btnPcNotify');
+  if (btn) btn.addEventListener('click', togglePcNotify);
+  paintPcNotifyButton();
+  renderBotPanel();
+}
+async function botQuietRefresh() {
+  if (botPollBusy || !ST.store || document.visibilityState === 'hidden') return;
+  botPollBusy = true;
+  try {
+    const snap = await ST.store.load();
+    applySnapshot(snap);
+    await loadBot(true);
+    if (ST.view === 'outbound') renderBotPanel();
+  } catch (e) { /* 폴링 실패는 조용히 넘기고 다음 주기에 다시 */ }
+  finally { botPollBusy = false; }
+}
+function startBotWatch() {
+  if (botWatchTimer) clearInterval(botWatchTimer);
+  botWatchTimer = setInterval(botQuietRefresh, 20000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) botQuietRefresh(); });
 }
 
 function productsById() {
@@ -515,6 +806,7 @@ function renderOutbound() {
   const splitEl = $('.out-split');
   if (splitEl) splitEl.classList.toggle('ticket-open', !!(ST.current && ST.current.shipment));
   renderReturns();
+  renderBotPanel();
   renderKpi(groups);
   renderLogenButton();
   renderListChips(groups);
@@ -3354,6 +3646,7 @@ function bindGlobal() {
   });
 
   setInterval(focusScan, 900);
+  bindBotUI();
 }
 
 /* ---------------- 계정/권한 (관리자) ---------------- */
@@ -3632,6 +3925,7 @@ async function handleLogin(event) {
 async function init() {
   bindGlobal();
   startDayWatch();
+  startBotWatch();
   if (cfg.url && cfg.key && window.supabase) {
     ST.client = createWmsClient(cfg.url, cfg.key);
     ST.client.auth.onAuthStateChange((event) => {

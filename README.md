@@ -117,6 +117,12 @@ analo(ANALO)의 바코드 입출고 및 오배송 방지 검수 시스템. 로�
     - 포장이 끝나면 `수동 출고 완료 (바코드 없이)` 로 마감합니다(송장번호를 적었든 비웠든 버튼은 그대로 동작).
   - **송장번호 없이 수동 출고 완료**: 에이블리 수동 주문은 송장번호가 비어 있어도 상세 티켓에 **`수동 출고 완료 (바코드 없이)`** 버튼이 뜨고 실행됩니다(네이버·카페24 등 다른 `송장 대기` 주문은 기존처럼 버튼이 뜨지 않습니다). DB 함수 `wms_complete_shipment(p_tracking, p_shipment_id)`(마이그레이션 010)가 `shipment_id` 로 찾아 품목 수량 채움(`scanned_qty = required_qty`) → 실물 −N · 예약 −N(`products.stock` 가용 재고 그대로 = 이중 차감 없음) → `status = 'completed'`, `awaiting_tracking = false` 로 마감합니다.
   - 출고 검수 권한(`can_outbound`)이 있는 로그인 계정만 실행할 수 있고 anon 은 실행권한이 없습니다. 파서·매칭은 `assets/lib/ably.js`.
+- **자동 발주·취소 (출고 검수 맨 위, 마이그레이션 012)**: 서버(`analo-sync`, 20초 폴링)가 네이버 스마트스토어 새 주문의 **자동 발주확인**과 **발송 대기 주문 취소 요청의 자동 승인**, 그리고 **ntfy 휴대폰 알림**을 처리합니다(Q&A 문의 답변은 넣지 않았습니다).
+  - 접힌 헤더에 `발주 ON/OFF · 취소 ON/OFF · 알림 ON/OFF` 와 `오늘 자동 발주 N건 · 자동 취소 M건` 이 보이고, 누르면 토글 3개(`자동 발주확인`·`자동 취소승인`·`휴대폰 알림 (ntfy)`)와 최근 처리 내역(시간·구분 배지·품목/주문 끝자리·결과)이 펼쳐집니다. 390px 모바일에서는 기본 접힘입니다.
+  - 토글은 `can_outbound` 권한만 보이고, 켤 때는 확인 모달을 거칩니다. 저장은 `wms_set_bot_settings` RPC(부분 업데이트)만 쓰고, **기본값은 발주·취소 모두 OFF** 입니다(PC 24H 봇과 충돌 방지). `ntfy_topic` 은 ntfy.sh 공개 토픽이라 브라우저로 내려보내지 않습니다(컬럼 SELECT 권한 제외).
+  - 자동 취소승인은 **`CANCEL`+`CANCEL_REQUEST` 이면서 발송 대기(`PAYED`)** 인 건만 승인합니다. 반품(`RETURN`)·교환(`EXCHANGE`) 클레임은 건드리지 않고, 발송 이후 상태이거나 WMS `shipments` 가 출고 완료·송장 발급·포장 대기면 승인하지 않고 `자동 취소 보류(AUTO_CANCEL_SKIPPED)`로 1회 기록·경고합니다.
+  - **PC 알림 (소리 없음)**: 상단 `PC 알림 켜기` 버튼(`Notification.requestPermission`, `localStorage` 저장). 첫 로드에는 알림을 띄우지 않고(기준선 스냅샷), 이후 20초 폴링·`visibilitychange` 에서 새 `shipments`(새 주문)나 새 `bot_action_logs`(발주확인·취소승인·취소보류·영구실패)를 감지하면 `silent:true` 데스크톱 알림을 띄웁니다. 여러 탭 중복 알림은 공유 `localStorage` id 로 막고, 권한이 거부되면 버튼에 `PC 알림 차단됨` 과 자물쇠 안내를 보여 줍니다.
+  - 규칙은 `assets/lib/bot.js`, 테스트는 `test/bot-panel-test.mjs`.
 - **반품 완료 확인 대기 (출고 검수 맨 위)**: 이미 나간 주문이 **반품 완료**(네이버 `RETURNED`, 카페24 `R40`)로 들어오면 재고를 자동으로 올리지 않고 이 자리에 쌓입니다. 반품 완료일(한국 시간)·채널·주문자·기종/색상/용량(SKU)·수량이 보이고, `양품 (재고 +1)` 또는 `파손·폐기 (유지)`를 고르면 그때 재고가 움직입니다. 대기 건이 0건이면 이 칸은 숨습니다.
   - `양품`: 출고 때 빠진 실물을 그대로 +1 하고, 그 SKU 의 재고를 네이버·카페24에 즉시 다시 밀어 넣습니다.
   - `파손·폐기`: 재고를 올리지 않고 이 알림만 정리합니다. 출고 완료를 누르지 않아 `예약`이 남아 있던 건이면 그 수량만큼 실물에서 빼서 가용 재고가 잘못 늘지 않게 합니다(`출고 미완료 N대` 표시).
@@ -170,6 +176,7 @@ node test/ably-parse-test.mjs            # 에이블리 주문서 파서·SKU �
 node test/ably-register-test.mjs         # 에이블리 주문 등록 배선(로컬/클라우드·RPC 인자)
 node test/ably-manual-complete-test.mjs  # 에이블리 송장번호 '에이블리' 표시·송장 없이 수동 출고 완료
 node test/ably-packing-test.mjs           # 에이블리 포장 대기로 넘기기(분류·로젠 제외·이중 차감 없음·RPC 인자)
+node test/bot-panel-test.mjs             # 자동 발주·취소 패널 + PC 알림 규칙(알림 문구·기준선·RPC·012)
 node test/return-queue-test.mjs          # 반품 확인 대기 배선(클라우드/로컬)
 node test/logenexcel-test.mjs           # 로젠 일괄등록 엑셀(송장 대기만 추출·11열·'010' 문자열·선택 뽑기·선택 정리)
 node test/manual-complete-test.mjs       # 수동 출고 완료
@@ -178,7 +185,7 @@ node test/stock-order-test.mjs           # 재고 정렬 순서·이름 형식·
 node test/parse-test.mjs '경로/출력완료 (N)건.xlsx'   # 명세 파서(엑셀 파일 필요)
 ```
 
-DB 마이그레이션은 `supabase/migrations/` 순서대로 적용합니다(`005_return_review_queue.sql` = 반품 확인 대기 표·RPC, `006_products_stock_mirror_available.sql` = `products.stock` 가용 재고 미러링, `007_shipment_logen_fields.sql` = 로젠 엑셀용 `recipient_address`·`shipping_memo` 컬럼과 업서트 함수 교체, `008_shipment_recipient_phone.sql` = 로젠 엑셀 E열 `recipient_phone` 컬럼과 업서트 함수 저장, `009_manual_ably_order.sql` = 에이블리 주문 붙여넣기 등록 함수 `wms_register_manual_order` 와 ABLY 수동 주문 중복 방지 인덱스, `010_ably_manual_complete_shipment.sql` = 송장번호 없는 에이블리 수동 주문을 `p_shipment_id` 로 완료하는 `wms_complete_shipment(p_tracking, p_shipment_id)`, `011_ably_mark_tracking_issued.sql` = 에이블리 수동 주문 `포장 대기로 넘기기`(송장 출력 완료) `wms_mark_ably_tracking_issued(p_shipment_id, p_tracking_no)`).
+DB 마이그레이션은 `supabase/migrations/` 순서대로 적용합니다(`005_return_review_queue.sql` = 반품 확인 대기 표·RPC, `006_products_stock_mirror_available.sql` = `products.stock` 가용 재고 미러링, `007_shipment_logen_fields.sql` = 로젠 엑셀용 `recipient_address`·`shipping_memo` 컬럼과 업서트 함수 교체, `008_shipment_recipient_phone.sql` = 로젠 엑셀 E열 `recipient_phone` 컬럼과 업서트 함수 저장, `009_manual_ably_order.sql` = 에이블리 주문 붙여넣기 등록 함수 `wms_register_manual_order` 와 ABLY 수동 주문 중복 방지 인덱스, `010_ably_manual_complete_shipment.sql` = 송장번호 없는 에이블리 수동 주문을 `p_shipment_id` 로 완료하는 `wms_complete_shipment(p_tracking, p_shipment_id)`, `011_ably_mark_tracking_issued.sql` = 에이블리 수동 주문 `포장 대기로 넘기기`(송장 출력 완료) `wms_mark_ably_tracking_issued(p_shipment_id, p_tracking_no)`, `012_auto_order_bot.sql` = 자동 발주·취소 봇 설정 `bot_settings`·처리 내역 `bot_action_logs`(부분 유니크 인덱스·RLS) 와 `wms_set_bot_settings` RPC).
 서버(`analo-sync`)가 이 표에 반품 완료를 적재하고, 이 화면이 `wms_resolve_return` 으로 처리합니다.
 
 ## 파일 구성
@@ -195,6 +202,7 @@ assets/lib/labels.js       바코드 라벨 생성과 인쇄
 assets/lib/stockexcel.js   재고 엑셀 내보내기/업로드 해석
 assets/lib/logenexcel.js   로젠 일괄등록 엑셀(송장 대기 주문만, 11열)
 assets/lib/ably.js         에이블리 주문서 붙여넣기 파서와 재고 상품(SKU) 매칭
+assets/lib/bot.js          자동 발주·취소 패널 요약·오늘 건수·PC 알림 문구 규칙
 assets/lib/stockname.js    상품명 표시 형식(기종 색상 용량)과 재고 정렬(기종→색상→용량)
 assets/vendor/             xlsx, supabase-js, html5-qrcode, jsbarcode, qrcode-generator
 supabase/schema.sql        Supabase 스키마와 함수
@@ -208,6 +216,7 @@ supabase/migrations/008_shipment_recipient_phone.sql  로젠 엑셀 E열 수하�
 supabase/migrations/009_manual_ably_order.sql  에이블리 주문 붙여넣기 등록 RPC(재고 예약 + outbox 즉시 적재)
 supabase/migrations/010_ably_manual_complete_shipment.sql  송장번호 없는 에이블리 수동 주문 완료 지원(wms_complete_shipment 확장)
 supabase/migrations/011_ably_mark_tracking_issued.sql  에이블리 포장 대기로 넘기기(송장 출력 완료) RPC
+supabase/migrations/012_auto_order_bot.sql  자동 발주확인·자동 취소승인 봇 설정·처리 내역·RPC(기본 OFF)
 ```
 
 ## 스캔 입력이 한글일 때

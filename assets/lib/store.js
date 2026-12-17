@@ -7,6 +7,25 @@ import { isAblyManualOrder } from './active.js';
 
 const KEY = 'analo.wms.v1';
 
+/* 로컬 모드의 자동 발주·취소 봇 상태(운영은 public.bot_settings · bot_action_logs, 마이그레이션 012).
+   운영 기본값과 같게 발주·취소는 OFF, ntfy 알림은 ON 에서 시작한다. */
+const BOT_KEY = 'analo.bot.v1';
+function loadLocalBot() {
+  const defaults = { id: 1, auto_confirm_enabled: false, auto_cancel_enabled: false, ntfy_enabled: true, updated_at: null };
+  try {
+    const raw = localStorage.getItem(BOT_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    const settings = Object.assign(defaults, (parsed && parsed.settings) || {});
+    const logs = Array.isArray(parsed && parsed.logs) ? parsed.logs : [];
+    return { settings: settings, logs: logs };
+  } catch (e) {
+    return { settings: defaults, logs: [] };
+  }
+}
+function saveLocalBot(bot) {
+  try { localStorage.setItem(BOT_KEY, JSON.stringify(bot)); } catch (e) {}
+}
+
 function nowIso() { return new Date().toISOString(); }
 function uid(prefix) { return prefix + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
 export function localDateKey(value) {
@@ -109,6 +128,29 @@ export function createLocalStore() {
   return {
     mode: 'local',
     async load() { db = load(); return this.snapshot(); },
+    async loadBot() {
+      const b = loadLocalBot();
+      return {
+        settings: Object.assign({}, b.settings),
+        logs: b.logs.slice().sort((a, c) => ((Number(c && c.id) || 0) - (Number(a && a.id) || 0)))
+      };
+    },
+    async setBotSettings(patch) {
+      const b = loadLocalBot();
+      const p = patch || {};
+      if (p.auto_confirm_enabled !== undefined) b.settings.auto_confirm_enabled = !!p.auto_confirm_enabled;
+      if (p.auto_cancel_enabled !== undefined) b.settings.auto_cancel_enabled = !!p.auto_cancel_enabled;
+      if (p.ntfy_enabled !== undefined) b.settings.ntfy_enabled = !!p.ntfy_enabled;
+      b.settings.updated_at = nowIso();
+      saveLocalBot(b);
+      return {
+        ok: true,
+        auto_confirm_enabled: b.settings.auto_confirm_enabled,
+        auto_cancel_enabled: b.settings.auto_cancel_enabled,
+        ntfy_enabled: b.settings.ntfy_enabled,
+        updated_at: b.settings.updated_at
+      };
+    },
     snapshot() {
       return {
         products: db.products.slice(),
@@ -957,6 +999,68 @@ export function createCloudStore(url, anonKey, opts) {
       if (als.length) await must(client.from('product_aliases').upsert(als, { onConflict: 'alias_name' }), 'aliases.bulk');
       await store.refresh(); emit();
       return { products: prods.length, aliases: als.length };
+    },
+
+    /* 자동 발주·취소 봇 (마이그레이션 012).
+       bot_settings 는 ntfy_topic 컬럼을 SELECT 하지 않는다(컬럼 권한 없음 + 공개 토픽이라 내려오면 안 됨).
+       표·함수가 아직 없는 DB(마이그레이션 전)나 권한이 없을 때는 화면이 죽지 않게 빈 값으로 둔다. */
+    async loadBot() {
+      const out = { settings: null, logs: [] };
+      const s = await client.from('bot_settings')
+        .select('id,auto_confirm_enabled,auto_cancel_enabled,ntfy_enabled,updated_at')
+        .eq('id', 1)
+        .maybeSingle();
+      if (!s.error) out.settings = s.data || null;
+      else {
+        const code = s.error.code || '';
+        const msg = s.error.message || '';
+        if (!(code === 'PGRST205' || code === '42P01' || code === '42501' || code === '42703'
+          || /does not exist|Could not find the table|permission denied/i.test(msg))) {
+          throw new Error(msg || '봇 설정을 읽지 못했습니다');
+        }
+      }
+      const l = await client.from('bot_action_logs')
+        .select('id,action_type,product_order_id,order_no,item_summary,status,message,error_code,created_at')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(60);
+      if (!l.error) out.logs = l.data || [];
+      else {
+        const code = l.error.code || '';
+        const msg = l.error.message || '';
+        if (!(code === 'PGRST205' || code === '42P01' || code === '42501'
+          || /does not exist|Could not find the table|permission denied/i.test(msg))) {
+          throw new Error(msg || '처리 내역을 읽지 못했습니다');
+        }
+      }
+      return out;
+    },
+    async setBotSettings(patch) {
+      const p = patch || {};
+      const args = {};
+      if (p.auto_confirm_enabled !== undefined) args.p_auto_confirm = !!p.auto_confirm_enabled;
+      if (p.auto_cancel_enabled !== undefined) args.p_auto_cancel = !!p.auto_cancel_enabled;
+      if (p.ntfy_enabled !== undefined) args.p_ntfy = !!p.ntfy_enabled;
+      const res = await client.rpc('wms_set_bot_settings', args);
+      if (res.error) {
+        if (missingFunction(res.error)) {
+          const err = new Error('서버에 자동 발주·취소 설정 기능(마이그레이션 012)이 아직 적용되지 않았습니다.');
+          err.code = 'MISSING_RPC';
+          throw err;
+        }
+        const err = new Error(res.error.message || '설정을 저장하지 못했습니다');
+        err.code = res.error.code;
+        throw err;
+      }
+      const data = res.data || {};
+      if (data.ok === false) return data;
+      return {
+        ok: true,
+        auto_confirm_enabled: data.auto_confirm_enabled === true,
+        auto_cancel_enabled: data.auto_cancel_enabled === true,
+        ntfy_enabled: data.ntfy_enabled !== false,
+        updated_at: data.updated_at || null
+      };
     },
 
     async backup() {
