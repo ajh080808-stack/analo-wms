@@ -52,7 +52,9 @@ export function normalizedTracking(value) {
   return String(value == null ? '' : value).replace(/[\s-]/g, '');
 }
 
-/* 운송장번호가 아직 없는(미발송) 주문인가 */
+/* 운송장번호가 아직 없는(미발송) 주문인가
+   ※ 화면 분류(송장 대기 / 검수 가능)는 needsTracking 을 쓴다.
+     이 함수는 '번호가 비어 있는가'만 본다(일일 마감·스캔 가드 등에서 그대로 쓴다). */
 export function isTrackingMissing(shipment) {
   if (!shipment) return false;
   if (shipment.awaiting_tracking === true) return true;
@@ -69,6 +71,44 @@ export function isAblyManualOrder(shipment) {
   const storeId = String(shipment.store_id == null ? '' : shipment.store_id).trim().toLowerCase();
   if (!storeId.startsWith('ably')) return false;
   return isTrackingMissing(shipment);
+}
+
+/* 로젠 송장을 뽑아 '포장 대기'로 넘긴 에이블리 수동 주문.
+   · 대상: store_id ABLY% + 송장번호 없음 + awaiting_tracking = false + 아직 출고 전.
+   · 목록에서는 '송장 대기'가 아니라 '검수 가능'으로 보이고, 로젠 엑셀 대상에서는 빠진다
+     (로젠에 두 번 등록되지 않게). 송장번호 자리는 계속 '에이블리'.
+   · 포장이 끝나면 '수동 출고 완료 (바코드 없이)'로 마감한다(DB 010). */
+export function isAblyPackingReady(shipment) {
+  if (!shipment) return false;
+  if (isDone(shipment)) return false;
+  if (!isAblyManualOrder(shipment)) return false;
+  return shipment.awaiting_tracking === false;
+}
+
+/* 에이블리 수동 주문이 '송장 출력 완료(포장 대기)'로 넘어간 상태인가 — 송장번호를 적었든 안 적었든.
+   화면 배지를 '송장 대기'가 아니라 '검수 가능'으로 보여 줄 때 쓴다. */
+export function isAblyTrackingIssued(shipment) {
+  if (!shipment) return false;
+  if (isDone(shipment)) return false;
+  const storeId = String(shipment.store_id == null ? '' : shipment.store_id).trim().toLowerCase();
+  if (!storeId.startsWith('ably')) return false;
+  return shipment.awaiting_tracking === false;
+}
+
+/* 아직 '포장 대기로 넘기기'를 누르지 않은 에이블리 수동 주문.
+   티켓의 송장번호 입력칸 + '포장 대기로 넘기기' 버튼 노출 조건이다. */
+export function isAblyPackingWaiting(shipment) {
+  if (!shipment) return false;
+  if (isDone(shipment)) return false;
+  if (!isAblyManualOrder(shipment)) return false;
+  return shipment.awaiting_tracking === true;
+}
+
+/* 목록에서 '송장 대기'로 남는 주문인가.
+   포장 대기로 넘긴 에이블리 주문은 송장번호가 비어 있어도 송장 대기가 아니다. */
+export function needsTracking(shipment) {
+  if (!shipment) return false;
+  return isTrackingMissing(shipment) && !isAblyPackingReady(shipment);
 }
 
 /* 'today' 오늘 등록 · 'past' 지난 날짜 · 'closed' 목록 마감 · 'untracked' 송장 미등록 */

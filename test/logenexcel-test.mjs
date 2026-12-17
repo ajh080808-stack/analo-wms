@@ -72,9 +72,9 @@ const shipments = [
     recipient: '김철수', recipient_address: '서울 마포구 월드컵로 1 2층', recipient_phone: '010-3333-4444',
     shipping_memo: '', created_at: '2026-12-17T02:05:00Z'
   },
-  /* 송장 대기 3: 하이픈 있는 빈 송장 문자열 */
+  /* 송장 대기 3: 공백만 있는 빈 송장 문자열 */
   {
-    shipment_id: 203, tracking_no: '   ', status: 'pending', awaiting_tracking: false,
+    shipment_id: 203, tracking_no: '   ', status: 'pending', awaiting_tracking: true,
     recipient: '박영희', recipient_address: '부산 해운대구 D로 4', recipient_phone: '010-5555-6666',
     shipping_memo: '경비실', created_at: '2026-12-17T02:10:00Z'
   }
@@ -102,7 +102,17 @@ assert(targetIds.join(',') === '201,202,203', '송장 대기 3건만 대상 (실
 assert(!targetIds.includes(101) && !targetIds.includes(102) && !targetIds.includes(103), '송장번호 있음·완료 건 제외');
 assert(isLogenTarget({ tracking_no: '45824705894', status: 'pending', awaiting_tracking: true }) === false, 'awaiting_tracking=true 여도 송장번호 있으면 제외');
 assert(isLogenTarget({ tracking_no: null, status: 'completed', awaiting_tracking: true }) === false, '완료 건 제외');
-assert(isLogenTarget({ tracking_no: '', status: 'pending', awaiting_tracking: false }) === true, '송장번호 빈 문자열은 대상');
+assert(isLogenTarget({ tracking_no: '', status: 'pending', awaiting_tracking: true }) === true, '송장번호 빈 문자열은 대상');
+/* 2026-12-17: '포장 대기로 넘기기(송장 출력 완료)'로 awaiting_tracking=false 가 된 주문은 송장번호가 비어 있어도 제외된다.
+   에이블리 수동 주문이 로젠에 두 번 등록되는 것을 막는 핵심 규칙. */
+assert(isLogenTarget({ shipment_id: 71, store_id: 'ABLY_MANUAL', tracking_no: null, awaiting_tracking: false, status: 'pending' }) === false,
+  '포장 대기로 넘긴 에이블리 주문은 송장번호가 없어도 제외');
+assert(isLogenTarget({ shipment_id: 71, store_id: 'ABLY_MANUAL', tracking_no: null, awaiting_tracking: true, status: 'pending' }) === true,
+  '포장 대기로 넘기기 전 에이블리 수동 주문은 대상');
+assert(isLogenTarget({ shipment_id: 72, store_id: 'NAVER_MAIN', tracking_no: null, awaiting_tracking: false, status: 'pending' }) === false,
+  '송장 출력 완료로 표시된 주문은 채널과 상관없이 제외');
+assert(isLogenTarget({ shipment_id: 73, tracking_no: null, status: 'pending' }) === true,
+  'awaiting_tracking 값이 없는 옛 행은 송장번호 없으면 대상(기존 동작 유지)');
 
 /* 2. 행 만들기: 3건(주문) → 3행. 201의 품목 2개는 한 행으로 묶임 */
 const rows = buildLogenRows(shipments, items, products);

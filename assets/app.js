@@ -1,23 +1,23 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217e';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217e';
-import { readFile } from './lib/import.js?v=20261217e';
-import { createLabelPrinter } from './lib/labels.js?v=20261217e';
-import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder } from './lib/active.js?v=20261217e';
-import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217e';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217f';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217f';
+import { readFile } from './lib/import.js?v=20261217f';
+import { createLabelPrinter } from './lib/labels.js?v=20261217f';
+import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder, isAblyPackingReady, isAblyPackingWaiting, isAblyTrackingIssued, needsTracking } from './lib/active.js?v=20261217f';
+import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217f';
 import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
-} from './lib/stockexcel.js?v=20261217e';
-import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217e';
-import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217e';
-import { buildLogenRows, buildLogenWorkbook, logenFileName } from './lib/logenexcel.js?v=20261217e';
-import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217e';
+} from './lib/stockexcel.js?v=20261217f';
+import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217f';
+import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217f';
+import { buildLogenRows, buildLogenWorkbook, logenFileName } from './lib/logenexcel.js?v=20261217f';
+import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217f';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
-} from './lib/auth.js?v=20261217e';
+} from './lib/auth.js?v=20261217f';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -909,13 +909,13 @@ function outboundGroups() {
   const done = [];
   const past = [];
   split.todayOpen.forEach((s) => {
-    if (isTrackingMissing(s)) { wait.push(s); return; }
+    if (needsTracking(s)) { wait.push(s); return; }
     if (closed.has(shipmentKey(s))) return;
     ready.push(s);
   });
   split.todayDone.forEach((s) => done.push(s));
   split.pastOpen.forEach((s) => {
-    if (isTrackingMissing(s) || closed.has(shipmentKey(s))) return;
+    if (needsTracking(s) || closed.has(shipmentKey(s))) return;
     past.push(s);
   });
   return { day: day, ready: ready, wait: wait, done: done, past: past, split: split };
@@ -1091,7 +1091,7 @@ function badgeHtml(tag) {
 /* 오늘 목록에 없는 송장을 열었을 때 이유를 달아 준다 */
 function ticketDayBadge(ship) {
   const state = dayState(ship, refreshDay());
-  if (isTrackingMissing(ship)) return '<span class="badge neutral">송장 대기</span>';
+  if (needsTracking(ship)) return '<span class="badge neutral">송장 대기</span>';
   if (state === 'past') return '<span class="badge tag">이전 주문</span>';
   if (state === 'closed') return '<span class="badge neutral">목록 마감</span>';
   return '';
@@ -1161,6 +1161,9 @@ function renderTicket() {
   const unmapped = items.filter((i) => !i.sku).length;
   const noTrack = isTrackingMissing(ship);
   const ablyManual = isAblyManualOrder(ship);
+  const ablyPackingReady = isAblyPackingReady(ship);
+  const ablyPackingWait = isAblyPackingWaiting(ship);
+  const waitingTrack = needsTracking(ship);
   const doneShip = String(ship.status) === 'completed';
   const titleOf = (it) => {
     const product = it.sku ? prodMap.get(it.sku) : null;
@@ -1190,7 +1193,7 @@ function renderTicket() {
     '<div class="ticket-top">' +
       '<div class="ticket-tags">' +
         channelBadgeHtml(ship) +
-        '<span class="badge ' + (doneShip ? 'ok' : noTrack ? 'neutral' : 'blue') + '">' + (doneShip ? '검수 완료' : noTrack ? '송장 대기' : '검수 중') + '</span>' +
+        '<span class="badge ' + (doneShip ? 'ok' : waitingTrack ? 'neutral' : 'blue') + '">' + (doneShip ? '검수 완료' : waitingTrack ? '송장 대기' : (isAblyTrackingIssued(ship) ? '검수 가능' : '검수 중')) + '</span>' +
         (noTrack || doneShip ? '' : ticketDayBadge(ship)) +
         (ship.tags || []).map(badgeHtml).join('') +
         (ship.batch_label ? '<span class="badge neutral">' + esc(ship.batch_label) + '</span>' : '') +
@@ -1205,13 +1208,24 @@ function renderTicket() {
         '<span>총 ' + totalRequired + '개</span>' +
         (ship.order_no ? '<span>주문 ' + esc(ship.order_no) + '</span>' : '') +
       '</div>' +
-      (noTrack
-        ? '<div class="ticket-note">' + (ablyManual
-            ? '송장번호 없는 에이블리 수동 주문입니다. 아래 수동 출고 완료 (바코드 없이)로 바로 출고할 수 있습니다.'
-            : '송장번호가 아직 없습니다. 송장번호가 등록되면 이 주문을 스캔 검수할 수 있습니다.') + '</div>'
-        : '') +
+      (ablyPackingReady
+        ? '<div class="ticket-note ok">로젠 송장을 뽑아 포장 대기로 넘긴 주문입니다. 포장이 끝나면 아래 수동 출고 완료 (바코드 없이)를 눌러 마감하세요.</div>'
+        : noTrack
+          ? '<div class="ticket-note">' + (ablyManual
+              ? '송장번호 없는 에이블리 수동 주문입니다. 로젠 송장을 뽑았으면 포장 대기로 넘기기, 포장까지 끝났으면 수동 출고 완료 (바코드 없이)를 누르세요.'
+              : '송장번호가 아직 없습니다. 송장번호가 등록되면 이 주문을 스캔 검수할 수 있습니다.') + '</div>'
+          : '') +
     '</div>' +
     '<ul class="items">' + rows + '</ul>' +
+    (ablyPackingWait && can('can_outbound')
+      ? '<div class="ably-issue">' +
+          '<div class="ably-issue-text"><b>로젠 송장을 뽑았나요?</b>' +
+            '<span>송장번호를 적으면 함께 저장하고, 비워 두면 에이블리로 둡니다.</span></div>' +
+          '<input class="input mono" data-ably-tracking type="text" inputmode="numeric" autocomplete="off" spellcheck="false" ' +
+            'placeholder="로젠 송장번호 (비워 두면 에이블리 유지)" aria-label="로젠 송장번호 (선택)" />' +
+          '<button class="btn small primary" data-act="ably-issue" type="button">포장 대기로 넘기기</button>' +
+        '</div>'
+      : '') +
     '<div class="ticket-actions">' +
       (doneShip
         ? '<span class="ticket-done-note">' + esc(fmtDateTime(ship.completed_at || ship.created_at)) + ' 검수 완료 · 재고 차감됨</span>'
@@ -1507,6 +1521,65 @@ async function finishShipmentManual() {
   }
   renderOutbound();
   setTimeout(focusScan, 60);
+}
+
+/* 포장 대기로 넘기기 (송장 출력 완료)
+   에이블리 수동 주문은 로젠 송장을 뽑아도 송장번호가 비어 있어 화면에서 계속 '송장 대기' 로 남고,
+   다음번 '로젠 엑셀 받기' 에도 또 들어간다(로젠에 두 번 등록될 위험).
+   로젠 일괄등록을 마친 시점에 이 버튼 하나로 '포장 대기(검수 가능)' 로 넘긴다.
+   · 송장번호를 적었으면 함께 저장한다(나중에 그 번호로 바코드 스캔 검수 가능).
+   · 비워 두면 DB tracking_no 는 NULL 그대로 → 송장번호 자리는 계속 '에이블리'.
+   · 재고는 건드리지 않는다. 출고 차감은 포장 뒤 '수동 출고 완료 (바코드 없이)' 때 한 번만. */
+async function markAblyTrackingIssued() {
+  if (!ST.current) return;
+  if (!requirePerm('can_outbound')) return;
+  const ship = ST.current.shipment;
+  if (!isAblyPackingWaiting(ship)) {
+    toast('이미 포장 대기로 넘어간 주문입니다', 'err', 3200);
+    return;
+  }
+  const input = $('[data-ably-tracking]');
+  const tracking = input ? String(input.value || '').trim() : '';
+
+  const ok = await confirmModal({
+    title: '포장 대기로 넘기기',
+    sub: (ship.recipient || '수하인 없음') + ' / 에이블리',
+    message: tracking
+      ? '송장번호 ' + tracking + ' 를 함께 저장하고 포장 대기로 넘길까요?'
+      : '송장번호 없이 포장 대기로 넘길까요? 화면 송장번호 자리는 계속 에이블리로 보입니다.',
+    detail: '송장 대기 목록에서 빠져 검수 가능으로 옮겨지고, 로젠 엑셀 받기 대상에서도 빠집니다(같은 주문이 로젠에 두 번 등록되지 않습니다). 재고는 그대로이고, 포장이 끝나면 수동 출고 완료 (바코드 없이)로 마감하세요.',
+    okText: '넘기기'
+  });
+  if (!ok) return;
+
+  let res = null;
+  try {
+    res = await ST.store.markAblyTrackingIssued(ship, tracking);
+  } catch (err) {
+    toast(err && err.message ? err.message : '포장 대기로 넘기지 못했습니다', 'err', 5600);
+    return;
+  }
+  if (!res || !res.ok) {
+    const map = {
+      unknown_shipment: '주문을 찾지 못했습니다',
+      not_ably_order: '에이블리 주문만 포장 대기로 넘길 수 있습니다',
+      already_completed: '이미 출고 완료된 주문입니다',
+      duplicate_tracking: '같은 송장번호가 다른 주문에 이미 있습니다'
+    };
+    toast((res && map[res.error]) || rpcErrorText(res), 'err', 5600);
+    await reload();
+    renderOutbound();
+    return;
+  }
+
+  flash('ok', '포장 대기로 넘겼습니다', (ship.recipient || '') + ' / 에이블리' + (tracking ? ' / ' + tracking : '') , 2000);
+  sndOk();
+  buzz(25);
+  await reload();
+  const fresh = await ST.store.getShipment(ship);
+  ST.current = fresh && fresh.shipment ? fresh : null;
+  renderOutbound();
+  setTimeout(focusScan, 40);
 }
 
 /* ---------------- 일일 자동 마감 ---------------- */
@@ -2986,6 +3059,7 @@ function bindGlobal() {
       if (target) mapItemSku(target);
     }
     else if (act === 'mcomplete') finishShipmentManual();
+    else if (act === 'ably-issue') markAblyTrackingIssued();
     else if (act === 'goto-settings') setView('settings');
     else if (act === 'retry-store') { initStore(); }
     else if (act === 'clear') {

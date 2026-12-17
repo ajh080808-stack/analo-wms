@@ -243,9 +243,12 @@ export function createLocalStore() {
       const ship = resolveShipment(db.shipments, target);
       if (!ship) return { ok: false, error: 'unknown_tracking' };
       if (ship.status === 'completed') return { ok: false, error: 'already_completed' };
-      /* 송장번호 없는 에이블리 수동 주문은 등록(registerManualOrder) 때 이미 재고에서 빠졌다.
-         출고 완료 때 다시 빼면 이중 차감이므로 상태·기록만 정리한다. */
-      const ablyManual = isAblyManualOrder(ship);
+      /* 에이블리 수동 주문은 등록(registerManualOrder) 때 이미 재고에서 빠졌다.
+         출고 완료 때 다시 빼면 이중 차감이므로 상태·기록만 정리한다.
+         로컬에는 예약(reserved) 개념이 없어서, 송장번호를 나중에 적은 주문(포장 대기로 넘기기)도
+         isAblyManualOrder(송장번호 없음)로는 구분되지 않는다. 그래서 store_id ABLY% + source_mode MANUAL 로 판단한다. */
+      const storeId = String(ship.store_id == null ? '' : ship.store_id).trim().toLowerCase();
+      const ablyManual = storeId.startsWith('ably') && String(ship.source_mode || '').toUpperCase() === 'MANUAL';
       const items = db.items.filter((i) => itemBelongsToShipment(i, ship));
       const tracking = ship.tracking_no == null ? '' : ship.tracking_no;
       const bySku = new Map();
@@ -291,6 +294,35 @@ export function createLocalStore() {
       });
       save(); emit();
       return this.completeShipment(ship);
+    },
+
+    /* 에이블리 수동 주문 '포장 대기로 넘기기 (송장 출력 완료)' — 로컬 모드
+       로젠에 등록하고 송장을 뽑은 뒤 누르는 버튼이다. awaiting_tracking 만 false 로 바꿔
+       목록에서 '송장 대기' → '검수 가능'으로 옮기고 로젠 엑셀 대상에서 빼다.
+       송장번호를 적었으면 tracking_no 와 그 주문 품목에도 같이 넣는다.
+       재고는 건드리지 않는다(등록 때 이미 빠져 있고, 차감은 수동 출고 완료 때 한 번). */
+    async markAblyTrackingIssued(target, trackingNo) {
+      const ship = resolveShipment(db.shipments, target);
+      if (!ship) return { ok: false, error: 'unknown_shipment' };
+      const storeId = String(ship.store_id == null ? '' : ship.store_id).trim().toLowerCase();
+      if (!storeId.startsWith('ably')) return { ok: false, error: 'not_ably_order' };
+      if (String(ship.status) === 'completed') return { ok: false, error: 'already_completed' };
+      const tracking = String(trackingNo == null ? '' : trackingNo).trim();
+      if (tracking && db.shipments.some((s) => String(s.shipment_id) !== String(ship.shipment_id)
+        && String(s.tracking_no == null ? '' : s.tracking_no).trim() === tracking)) {
+        return { ok: false, error: 'duplicate_tracking' };
+      }
+      ship.awaiting_tracking = false;
+      if (tracking) {
+        ship.tracking_no = tracking;
+        db.items.forEach((i) => { if (itemBelongsToShipment(i, ship)) i.tracking_no = tracking; });
+      }
+      ship.updated_at = nowIso();
+      save(); emit();
+      return {
+        ok: true, shipment_id: ship.shipment_id, store_id: ship.store_id,
+        tracking_no: ship.tracking_no, awaiting_tracking: false
+      };
     },
 
     /* 에이블리 주문 붙여넣기 등록 (로컬 모드)
@@ -765,6 +797,33 @@ export function createCloudStore(url, anonKey, opts) {
       const res = await must(client.rpc('wms_complete_shipment', { p_tracking: ship.tracking_no }), 'wms_complete_shipment');
       await store.refresh(); emit();
       return res;
+    },
+
+    /* 에이블리 수동 주문 '포장 대기로 넘기기 (송장 출력 완료)' (마이그레이션 011)
+       DB 함수 wms_mark_ably_tracking_issued 가 한 트랜잭션으로
+         awaiting_tracking = false (+ 송장번호를 적었으면 shipments·shipment_items.tracking_no)
+       만 바꿔다. 재고(products.stock·inventory_balances)는 절대 건드리지 않는다.
+       이후 송장번호가 비어 있어도 010 의 wms_complete_shipment(p_shipment_id) 로 수동 출고 완료할 수 있다. */
+    async markAblyTrackingIssued(target, trackingNo) {
+      const ship = resolveShipment(data.shipments, target);
+      if (!ship) return { ok: false, error: 'unknown_shipment' };
+      if (ship.shipment_id == null || ship.shipment_id === '') return { ok: false, error: 'unknown_shipment' };
+      const tracking = String(trackingNo == null ? '' : trackingNo).trim();
+      const args = { p_shipment_id: Number(ship.shipment_id) };
+      if (tracking) args.p_tracking_no = tracking;
+      const res = await client.rpc('wms_mark_ably_tracking_issued', args);
+      if (res.error) {
+        if (missingFunction(res.error)) {
+          const err = new Error('서버에 포장 대기로 넘기기 기능(마이그레이션 011)이 아직 적용되지 않았습니다.');
+          err.code = 'MISSING_RPC';
+          throw err;
+        }
+        const err = new Error(res.error.message || '포장 대기로 넘기지 못했습니다');
+        err.code = res.error.code;
+        throw err;
+      }
+      await store.refresh(); emit();
+      return res.data || { ok: true };
     },
 
     /* 에이블리 주문 붙여넣기 등록 (마이그레이션 009)

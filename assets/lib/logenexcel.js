@@ -2,7 +2,8 @@
 
    규칙(2026-12-17 확정)
    - 대상은 아직 송장번호가 등록되지 않은 '송장 대기' 주문만이다.
-     이미 송장번호가 있는 주문(숫자 8~14자리)과 출고 완료된 주문은 단 1건도 넣지 않는다.
+     이미 송장번호가 있는 주문(숫자 8~14자리), 출고 완료된 주문,
+     '포장 대기로 넘기기'로 송장 출력 완료(awaiting_tracking=false)한 주문은 단 1건도 넣지 않는다.
    - 같은 주문(같은 shipment_id 안의 같은 order_id)의 품목 여러 개는 한 행(송장 1건)으로 묶고,
      서로 다른 주문(order_id 가 다름)은 반드시 별도 행으로 뽑는다.
    - 품목명은 analo-wms 재고 이름(products.name) 그대로 쓴다.
@@ -27,11 +28,15 @@ const TRACKING_RE = /^[0-9]{8,14}$/;
 
 /* 로젠 일괄등록 엑셀에 넣을 송장 대기 주문인가.
    - status 가 completed 면 제외(이미 출고 끝)
+   - awaiting_tracking = false 면 제외 — '송장 출력 완료(포장 대기)'로 넘긴 주문이다.
+     에이블리 수동 주문은 이때 tracking_no 가 NULL 이어도 로젠에 이미 등록된 것이므로 절대 다시 넣지 않는다.
    - tracking_no 가 숫자 8~14자리면 '송장번호 있음' → 제외 (awaiting_tracking 값과 상관없이 절대 넣지 않는다)
-   - 그 밖(송장번호가 비었거나 형식 밖)은 송장 대기로 본다. active.js 의 isTrackingMissing 과 같은 뼈대. */
+   - 그 밖(송장번호가 비었거나 형식 밖 + awaiting_tracking 이 false 가 아님)은 송장 대기로 본다.
+     active.js 의 needsTracking 과 같은 뼈대(isTrackingMissing − 포장 대기로 넘긴 에이블리). */
 export function isLogenTarget(ship) {
   if (!ship) return false;
   if (String(ship.status || '') === 'completed') return false;
+  if (ship.awaiting_tracking === false) return false;
   const tracking = normalizedTracking(ship.tracking_no);
   if (TRACKING_RE.test(tracking)) return false;
   return true;
