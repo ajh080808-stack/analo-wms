@@ -37,6 +37,33 @@ export function isLogenTarget(ship) {
   return true;
 }
 
+/* E열 수하인핸드폰번호 표기.
+   로젠 예제파일은 '010-0000-0000' 처럼 하이픈이 들어간 문자열이고, 셀 타입도 문자열이다.
+   쇼핑몰 응답은 숫자만(01012345678)을 주기도 하고 이미 하이픈이 있기도 하다.
+   - 공백·하이픈 없는 숫자는 예제와 같은 모양으로 맞춘다(휴대폰 3-4-4, 050x 안심번호 4-4-4, 서울 02 2-4-4)
+   - 하이픈이 이미 있으면 사용자가 쓴 모양을 그대로 둔다
+   - 그 밖의 형식은 숫자만 그대로 둔다(임의로 자르지 않는다) */
+export function formatLogenPhone(value) {
+  const raw = String(value == null ? '' : value).replace(/\s+/g, '');
+  if (!raw) return '';
+  if (raw.indexOf('-') !== -1) return raw;
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  if (digits.length === 11 && digits.slice(0, 2) === '01') {
+    return digits.slice(0, 3) + '-' + digits.slice(3, 7) + '-' + digits.slice(7);
+  }
+  if (digits.length === 12 && digits.slice(0, 4) === '0505') {
+    return digits.slice(0, 4) + '-' + digits.slice(4, 8) + '-' + digits.slice(8);
+  }
+  if (digits.length === 11 && digits.slice(0, 3) === '050') {
+    return digits.slice(0, 3) + '-' + digits.slice(3, 7) + '-' + digits.slice(7);
+  }
+  if (digits.length === 10 && digits.slice(0, 2) === '02') {
+    return digits.slice(0, 2) + '-' + digits.slice(2, 6) + '-' + digits.slice(6);
+  }
+  return digits;
+}
+
 /* 송장 대기 주문만 골라 오래된 순으로 돌려준다. */
 export function logenTargets(shipments) {
   const list = (shipments || []).filter(isLogenTarget);
@@ -103,7 +130,7 @@ export function buildLogenRows(shipments, items, products) {
     }
     groups.forEach((list, orderId) => {
       const address = String(ship.recipient_address || '').trim();
-      const phone = String(ship.recipient_phone || '').trim();
+      const phone = formatLogenPhone(ship.recipient_phone);
       const memo = String(ship.shipping_memo || '').trim();
       const itemText = logenItemText(list, prodMap);
       rows.push({

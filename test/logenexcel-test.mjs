@@ -24,7 +24,8 @@ if (!globalThis.localStorage) {
 
 const {
   LOGEN_SHEET_NAME, LOGEN_FARE, LOGEN_FARE_CODE,
-  isLogenTarget, logenTargets, buildLogenRows, buildLogenAoa, buildLogenWorkbook, logenFileName
+  isLogenTarget, logenTargets, buildLogenRows, buildLogenAoa, buildLogenWorkbook, logenFileName,
+  formatLogenPhone
 } = await import('../assets/lib/logenexcel.js');
 
 let failures = 0;
@@ -142,6 +143,22 @@ assert(aoa[0][7] === '010' && typeof aoa[0][7] === 'string', "H 운임구분은 
 assert(aoa[0][8].indexOf(' # ') !== -1 && aoa[0][9] === null && aoa[0][10] === '문 앞에 놓아주세요', 'I 품목명 · J 빈칸 · K 배송메세지');
 assert(rows[1].shipping_memo === '' && aoa[1][10] === '', '배송메세지 없으면 빈칸');
 
+/* 3-1. 핸드폰번호 표기: 숫자만 와도 예제와 같은 하이픈 모양으로 E열에 넣는다 */
+assert(formatLogenPhone('01012345678') === '010-1234-5678', '숫자만 11자리 → 010-1234-5678');
+assert(formatLogenPhone('010-1234-5678') === '010-1234-5678', '이미 하이픈이 있으면 그대로');
+assert(formatLogenPhone(' 010 1234 5678 ') === '010-1234-5678', '공백만 있는 번호도 하이픈으로');
+assert(formatLogenPhone('050512345678') === '0505-1234-5678', '0505 안심번호 12자리 → 0505-1234-5678');
+assert(formatLogenPhone('') === '' && formatLogenPhone(null) === '', '번호 없으면 빈 문자열');
+const digitsOnly = buildLogenAoa(
+  buildLogenRows(
+    [{ shipment_id: 401, tracking_no: null, awaiting_tracking: true, status: 'pending', recipient: '번호만', recipient_address: '서울 중구 1', recipient_phone: '01098765432', shipping_memo: '' }],
+    [{ id: 21, shipment_id: 401, order_id: 'O-401', sku: 'IP-SE-32-SV', required_qty: 1, is_canceled: false }],
+    products
+  )
+);
+assert(digitsOnly.length === 1 && digitsOnly[0][4] === '010-9876-5432', 'E열에 전체 번호(하이픈) 들어감 (실제: ' + (digitsOnly[0] && digitsOnly[0][4]) + ')');
+assert(typeof digitsOnly[0][4] === 'string', 'E열은 문자열 셀(앞자리 0 보존)');
+
 /* 4. 실제 워크북으로 만들어 읽어 본다: 시트 이름 · '010' 문자열 타입 · 숫자 타입 */
 const wb = buildLogenWorkbook(XLSX, rows);
 assert(wb.SheetNames.length === 1 && wb.SheetNames[0] === LOGEN_SHEET_NAME, '시트 이름이 예제 첫 시트와 같다');
@@ -162,8 +179,7 @@ assert(ws2 && ws2['H1'] && ws2['H1'].v === '010' && ws2['H1'].t === 's', "다시
 assert(ws2['G1'].v === 2800 && ws2['G1'].t === 'n', '다시 읽어도 G1 이 숫자 2800');
 assert(XLSX.utils.sheet_to_json(ws2, { header: 1, defval: null }).length === 3, '다시 읽은 행 수 3');
 
-/* 5. 대상 0건이면 행 0개(빈 파일을 만들지 않는다는 판단은 화면이 한다) */
-assert(buildLogenRows(shipments.filter((s) => s.tracking_no === '45824705894' || s.tracking_no === '45824705905'), items, products).length === 0, '송장 있는 주문만 있으면 0행');
+/* 5. 대상 0건이면 행 0개(빈 파일을 만들지 않는다는 판단은 화면이 한다) */assert(buildLogenRows(shipments.filter((s) => s.tracking_no === '45824705894' || s.tracking_no === '45824705905'), items, products).length === 0, '송장 있는 주문만 있으면 0행');
 assert(buildLogenAoa([]).length === 0, '빈 목록 → 빈 AOA');
 
 /* 6. 파일 이름 */

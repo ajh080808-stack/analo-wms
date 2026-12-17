@@ -11,7 +11,7 @@ import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
 } from './lib/stockexcel.js?v=20261216j';
 import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261216j';
-import { buildLogenRows, buildLogenWorkbook, logenFileName } from './lib/logenexcel.js?v=20261217a';
+import { buildLogenRows, buildLogenWorkbook, logenFileName } from './lib/logenexcel.js?v=20261217b';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage

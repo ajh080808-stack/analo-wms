@@ -94,7 +94,8 @@ analo(ANALO)의 바코드 입출고 및 오배송 방지 검수 시스템. 로�
 - **로젠 엑셀 받기 (N건)**: 출고 검수 화면 현황 아래 버튼. **송장번호가 아직 없는 송장 대기 주문만** 모아 로젠택배 일괄등록 엑셀(`.xlsx`, 첫 시트 `엑셀파일 첫행-제목없음`, 제목행 없는 11열)로 내려받습니다. 송장번호가 이미 등록된 주문과 출고 완료된 주문은 단 1건도 들어가지 않습니다(중복 등록 방지). 버튼에 대상 건수가 표시되고 0건이면 버튼이 비활성화됩니다.
   - 열: A 수하인명 · B 빈칸 · C 수하인주소 · D 빈칸 · E 수하인핸드폰번호 · F 택배수량(1) · G 택배운임(2800) · H 운임구분(`010` 문자열) · I 품목명 · J 빈칸 · K 배송메세지.
   - 같은 주문 품목이 여러 개면 한 행(송장 1건)으로 묶고 `품목A # 품목B` 로 잇습니다(수량 2 이상은 `품목A × 2`). 품목명은 재고 이름(`products.name`)을 그대로 씁니다. 서로 다른 주문(`order_id` 가 다름)은 반드시 별도 행입니다.
-  - 주소·배송메세지는 `shipments.recipient_address` · `shipments.shipping_memo` 를 읽습니다(서버 `analo-sync` 가 채움, `supabase/migrations/007_shipment_logen_fields.sql`).
+  - 수하인 주소·핸드폰번호·배송메세지는 `shipments.recipient_address` · `shipments.recipient_phone` · `shipments.shipping_memo` 를 읽습니다(서버 `analo-sync` 가 채움, `supabase/migrations/007_shipment_logen_fields.sql` · `008_shipment_recipient_phone.sql`).
+  - 핸드폰번호는 로젠 예제파일과 같은 `010-0000-0000` 문자열로 넣습니다. 쇼핑몰이 숫자만(`01012345678`) 보내면 `010-1234-5678` 로 맞춰 씁니다(050x 안심번호는 `0505-1234-5678`).
 - **반품 완료 확인 대기 (출고 검수 맨 위)**: 이미 나간 주문이 **반품 완료**(네이버 `RETURNED`, 카페24 `R40`)로 들어오면 재고를 자동으로 올리지 않고 이 자리에 쌓입니다. 반품 완료일(한국 시간)·채널·주문자·기종/색상/용량(SKU)·수량이 보이고, `양품 (재고 +1)` 또는 `파손·폐기 (유지)`를 고르면 그때 재고가 움직입니다. 대기 건이 0건이면 이 칸은 숨습니다.
   - `양품`: 출고 때 빠진 실물을 그대로 +1 하고, 그 SKU 의 재고를 네이버·카페24에 즉시 다시 밀어 넣습니다.
   - `파손·폐기`: 재고를 올리지 않고 이 알림만 정리합니다. 출고 완료를 누르지 않아 `예약`이 남아 있던 건이면 그 수량만큼 실물에서 빼서 가용 재고가 잘못 늘지 않게 합니다(`출고 미완료 N대` 표시).
@@ -152,7 +153,7 @@ node test/stock-order-test.mjs           # 재고 정렬 순서·이름 형식·
 node test/parse-test.mjs '경로/출력완료 (N)건.xlsx'   # 명세 파서(엑셀 파일 필요)
 ```
 
-DB 마이그레이션은 `supabase/migrations/` 순서대로 적용합니다(`005_return_review_queue.sql` = 반품 확인 대기 표·RPC, `006_products_stock_mirror_available.sql` = `products.stock` 가용 재고 미러링, `007_shipment_logen_fields.sql` = 로젠 엑셀용 `recipient_address`·`shipping_memo` 컬럼과 업서트 함수 교체).
+DB 마이그레이션은 `supabase/migrations/` 순서대로 적용합니다(`005_return_review_queue.sql` = 반품 확인 대기 표·RPC, `006_products_stock_mirror_available.sql` = `products.stock` 가용 재고 미러링, `007_shipment_logen_fields.sql` = 로젠 엑셀용 `recipient_address`·`shipping_memo` 컬럼과 업서트 함수 교체, `008_shipment_recipient_phone.sql` = 로젠 엑셀 E열 `recipient_phone` 컬럼과 업서트 함수 저장).
 서버(`analo-sync`)가 이 표에 반품 완료를 적재하고, 이 화면이 `wms_resolve_return` 으로 처리합니다.
 
 ## 파일 구성
@@ -177,6 +178,7 @@ supabase/migrations/004_wms_rpc_balance_sync.sql   단건 RPC 3종의 inventory_
 supabase/migrations/005_return_review_queue.sql     반품 완료 확인 대기 표·RPC(양품/폐기)
 supabase/migrations/006_products_stock_mirror_available.sql  products.stock = 가용 재고(실물-예약) 미러링
 supabase/migrations/007_shipment_logen_fields.sql  로젠 엑셀용 수하인 주소·배송메세지 컬럼
+supabase/migrations/008_shipment_recipient_phone.sql  로젠 엑셀 E열 수하인 핸드폰번호 컬럼
 ```
 
 ## 스캔 입력이 한글일 때
