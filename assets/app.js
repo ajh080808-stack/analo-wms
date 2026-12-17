@@ -34,7 +34,7 @@ import {
   intentLabel, riskLabel, draftText, draftBadge, canSend, shippingChip, threadRowLabel,
   countUnread, filterThreads, shouldAlert, actionMessage,
   fetchThreads, fetchThread, makeThreadDraft, simulate, draftAction, ackThread, seedSamples, fetchStatus
-} from './lib/talktalk.js?v=20261217m';
+} from './lib/talktalk.js?v=20261217n';
 
 /* ---------------- 유틸 ---------------- */
 
