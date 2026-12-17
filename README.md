@@ -97,6 +97,14 @@ analo(ANALO)의 바코드 입출고 및 오배송 방지 검수 시스템. 로�
   - 같은 주문 품목이 여러 개면 한 행(송장 1건)으로 묶고 `품목A # 품목B` 로 잇습니다(수량 2 이상은 `품목A × 2`). 품목명은 재고 이름(`products.name`)을 그대로 씁니다. 서로 다른 주문(`order_id` 가 다름)은 반드시 별도 행입니다.
   - 수하인 주소·핸드폰번호·배송메세지는 `shipments.recipient_address` · `shipments.recipient_phone` · `shipments.shipping_memo` 를 읽습니다(서버 `analo-sync` 가 채움, `supabase/migrations/007_shipment_logen_fields.sql` · `008_shipment_recipient_phone.sql`).
   - 핸드폰번호는 로젠 예제파일과 같은 `010-0000-0000` 문자열로 넣습니다. 쇼핑몰이 숫자만(`01012345678`) 보내면 `010-1234-5678` 로 맞춰 씁니다(050x 안심번호는 `0505-1234-5678`).
+- **에이블리 주문 붙여넣기**: 출고 검수 화면의 `로젠 엑셀 받기` 옆 버튼. 에이블리는 공개 API·제휴 솔루션 없이는 자동 연동이 안 되므로, 에이블리 셀러스 주문 상세 화면을 통째로 복사(Ctrl+C)해 붙여넣어 등록합니다.
+  - 붙여넣으면 바로 읽어 미리보기 카드에 주문번호·수취인·연락처·주소·배송메모·주문 상품명·옵션(색상/용량)·수량·매칭된 재고 상품이 뜹니다. 라벨과 값이 붙어 나오는 복사본(`수취인명강서율수취인 연락처010-7237-7754`, `옵션정보실버/256G`, `수량1결제 금액419,641원`)도 읽습니다.
+  - 옵션의 색상(`스페이스 그레이`/`스그`/`실버`/`로즈 골드`/`골드`/`매트블랙`/`제트블랙`/`블랙`/`레드`)과 용량(`16G`·`32G`·`64G`·`128G`·`256G`·`512G`), 상품명의 기종(`5S`·`6`·`6S`·`SE`·`7`·`8`·`XS` 등)을 읽어 재고 상품의 SKU 를 자동 선택합니다(예: `아이폰 XS 실버 256GB` → `IP-XS-256-SV`). 정확히 맞는 상품이 없으면 가장 가까운 상품을 골라 두고 확인을 안내하며, 미리보기 드롭다운에서 바꿀 수 있습니다.
+  - 수취인 연락처는 `010-7237-7754` 모양으로 맞추고(숫자만 와도·050 안심번호도 로젠 엑셀과 같은 3-4-4/4-4-4), 배송 메모는 `-` 단독이면 빈칸, 그 밖의 문구는 그대로 둡니다.
+  - **등록하고 재고 N 빼기** → DB 함수 `wms_register_manual_order`(마이그레이션 009)가 한 트랜잭션으로 `shipments`(store_id `ABLY_MANUAL`, source_mode `MANUAL`, tracking_no NULL, awaiting_tracking true, status `pending`), `shipment_items`(재고 이름, 수량 N), `shipment_order_links` 를 만들고 재고를 예약합니다. 목록에 **에이블리 핑크 배지 + 송장 대기** 로 바로 뜨고 `로젠 엑셀 받기 (N건)` 대상에 포함됩니다.
+  - 재고는 `inventory_balances.reserved_qty +N` 예약, `products.stock = greatest(0, physical_qty − reserved_qty)` 가용 미러로 다시 계산하고, 같은 SKU 가 네이버·카페24 목록에 있으면 `stock_sync_outbox` 에 즉시 적재(`wms_sync_force_push_sku`)해 analo-sync 가 1분 안에 채널 재고를 줄입니다(채널 버퍼·보호선 적용).
+  - 같은 주문번호를 두 번 넣으면 `duplicate_order` 로 거절해 재고가 두 번 빠지지 않습니다(ABLY* 매장·주문번호 부분 유니크 인덱스로도 막음). 나중에 송장번호가 붙어 수동 출고 완료·바코드 스캔으로 `wms_complete_shipment` 가 돌면 실물 −N, 예약 −min(예약, N) 로 함께 빠져 가용 재고는 그대로입니다(이중 차감 없음).
+  - 출고 검수 권한(`can_outbound`)이 있는 로그인 계정만 실행할 수 있고 anon 은 실행권한이 없습니다. 파서·매칭은 `assets/lib/ably.js`.
 - **반품 완료 확인 대기 (출고 검수 맨 위)**: 이미 나간 주문이 **반품 완료**(네이버 `RETURNED`, 카페24 `R40`)로 들어오면 재고를 자동으로 올리지 않고 이 자리에 쌓입니다. 반품 완료일(한국 시간)·채널·주문자·기종/색상/용량(SKU)·수량이 보이고, `양품 (재고 +1)` 또는 `파손·폐기 (유지)`를 고르면 그때 재고가 움직입니다. 대기 건이 0건이면 이 칸은 숨습니다.
   - `양품`: 출고 때 빠진 실물을 그대로 +1 하고, 그 SKU 의 재고를 네이버·카페24에 즉시 다시 밀어 넣습니다.
   - `파손·폐기`: 재고를 올리지 않고 이 알림만 정리합니다. 출고 완료를 누르지 않아 `예약`이 남아 있던 건이면 그 수량만큼 실물에서 빼서 가용 재고가 잘못 늘지 않게 합니다(`출고 미완료 N대` 표시).
@@ -146,6 +154,8 @@ analo(ANALO)의 바코드 입출고 및 오배송 방지 검수 시스템. 로�
 ## 테스트
 
 ```bash
+node test/ably-parse-test.mjs            # 에이블리 주문서 파서·SKU 매칭(실제 예시 + 변형)
+node test/ably-register-test.mjs         # 에이블리 주문 등록 배선(로컬/클라우드·RPC 인자)
 node test/return-queue-test.mjs          # 반품 확인 대기 배선(클라우드/로컬)
 node test/logenexcel-test.mjs           # 로젠 일괄등록 엑셀(송장 대기만 추출·11열·'010' 문자열)
 node test/manual-complete-test.mjs       # 수동 출고 완료
@@ -154,7 +164,7 @@ node test/stock-order-test.mjs           # 재고 정렬 순서·이름 형식·
 node test/parse-test.mjs '경로/출력완료 (N)건.xlsx'   # 명세 파서(엑셀 파일 필요)
 ```
 
-DB 마이그레이션은 `supabase/migrations/` 순서대로 적용합니다(`005_return_review_queue.sql` = 반품 확인 대기 표·RPC, `006_products_stock_mirror_available.sql` = `products.stock` 가용 재고 미러링, `007_shipment_logen_fields.sql` = 로젠 엑셀용 `recipient_address`·`shipping_memo` 컬럼과 업서트 함수 교체, `008_shipment_recipient_phone.sql` = 로젠 엑셀 E열 `recipient_phone` 컬럼과 업서트 함수 저장).
+DB 마이그레이션은 `supabase/migrations/` 순서대로 적용합니다(`005_return_review_queue.sql` = 반품 확인 대기 표·RPC, `006_products_stock_mirror_available.sql` = `products.stock` 가용 재고 미러링, `007_shipment_logen_fields.sql` = 로젠 엑셀용 `recipient_address`·`shipping_memo` 컬럼과 업서트 함수 교체, `008_shipment_recipient_phone.sql` = 로젠 엑셀 E열 `recipient_phone` 컬럼과 업서트 함수 저장, `009_manual_ably_order.sql` = 에이블리 주문 붙여넣기 등록 함수 `wms_register_manual_order` 와 ABLY 수동 주문 중복 방지 인덱스).
 서버(`analo-sync`)가 이 표에 반품 완료를 적재하고, 이 화면이 `wms_resolve_return` 으로 처리합니다.
 
 ## 파일 구성
@@ -170,6 +180,7 @@ assets/styles.css          스타일
 assets/lib/labels.js       바코드 라벨 생성과 인쇄
 assets/lib/stockexcel.js   재고 엑셀 내보내기/업로드 해석
 assets/lib/logenexcel.js   로젠 일괄등록 엑셀(송장 대기 주문만, 11열)
+assets/lib/ably.js         에이블리 주문서 붙여넣기 파서와 재고 상품(SKU) 매칭
 assets/lib/stockname.js    상품명 표시 형식(기종 색상 용량)과 재고 정렬(기종→색상→용량)
 assets/vendor/             xlsx, supabase-js, html5-qrcode, jsbarcode, qrcode-generator
 supabase/schema.sql        Supabase 스키마와 함수
@@ -180,6 +191,7 @@ supabase/migrations/005_return_review_queue.sql     반품 완료 확인 대기 
 supabase/migrations/006_products_stock_mirror_available.sql  products.stock = 가용 재고(실물-예약) 미러링
 supabase/migrations/007_shipment_logen_fields.sql  로젠 엑셀용 수하인 주소·배송메세지 컬럼
 supabase/migrations/008_shipment_recipient_phone.sql  로젠 엑셀 E열 수하인 핸드폰번호 컬럼
+supabase/migrations/009_manual_ably_order.sql  에이블리 주문 붙여넣기 등록 RPC(재고 예약 + outbox 즉시 적재)
 ```
 
 ## 스캔 입력이 한글일 때

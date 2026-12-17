@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261217c" />
+<link rel="stylesheet" href="assets/styles.css?v=20261217d" />
 </head>
 <body class="auth-locked">
 
@@ -119,7 +119,9 @@
     <!-- 로젠 일괄등록 엑셀: 송장번호가 아직 없는 송장 대기 주문만 내려받는다 -->
     <div class="ol-tool" aria-label="로젠 일괄등록">
       <button class="btn small" id="btnLogenExcel" type="button" disabled title="송장번호가 아직 없는 주문이 없습니다">로젠 엑셀 받기 (0건)</button>
-      <span class="dim small">송장번호가 없는 송장 대기 주문만 · 이미 송장 등록된 주문은 빠집니다</span>
+      <!-- 에이블리 주문 붙여넣기: 주문서를 붙여넣으면 파싱 → 재고 상품 매칭 → 송장 대기 등록 + 재고 차감 -->
+      <button class="btn small ably-btn" id="btnAblyPaste" type="button" data-perm="can_outbound" title="에이블리 주문 상세를 복사해 붙여넣으면 자동으로 읽어 등록합니다">에이블리 주문 붙여넣기</button>
+      <span class="dim small">송장번호가 없는 송장 대기 주문만 로젠 엑셀에 들어갑니다 · 에이블리는 주문서를 붙여넣어 등록</span>
     </div>
 
     <div class="out-split">
@@ -401,12 +403,12 @@
 <div id="modalRoot"></div>
 <div id="toastWrap" class="toast-wrap" aria-live="polite"></div>
 
-<script src="assets/config.js?v=20261217c"></script>
+<script src="assets/config.js?v=20261217d"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/vendor/supabase.js"></script>
 <script src="assets/vendor/html5-qrcode.min.js"></script>
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/qrcode.min.js"></script>
-<script type="module" src="assets/app.js?v=20261217c"></script>
+<script type="module" src="assets/app.js?v=20261217d"></script>
 </body>
 </html>

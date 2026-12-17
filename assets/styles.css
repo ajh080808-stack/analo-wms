@@ -1240,3 +1240,35 @@ body.auth-locked { background: #0e1419; }
   .ol-tool { margin: 0 0 8px; }
   .ol-tool .dim { font-size: 11px; }
 }
+
+/* 에이블리 주문 붙여넣기 버튼·모달 */
+.ol-tool .ably-btn { border-color: #f0bdd4; color: #a8155f; background: #fff8fb; }
+.ol-tool .ably-btn:hover { background: #fdeef4; border-color: #e79bbd; }
+.ably-text {
+  width: 100%; min-height: 108px; resize: vertical; margin-top: 10px;
+  font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap;
+}
+.ably-preview { margin-top: 12px; }
+.ably-empty { border: 1px dashed var(--line); border-radius: 3px; padding: 18px 12px; text-align: center; color: var(--muted); font-size: 12.5px; }
+.ably-error { margin-top: 4px; }
+.ably-card { border: 1px solid var(--line-soft); border-radius: 3px; background: var(--panel-2); padding: 12px; }
+.ably-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.ably-kv { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ably-kv.wide { grid-column: 1 / -1; }
+.ably-kv span { font-size: 11px; color: var(--muted); }
+.ably-kv b { font-size: 13.5px; font-weight: 600; word-break: break-all; }
+.ably-orig { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line-soft); font-size: 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.ably-orig span { color: var(--muted); }
+.ably-orig b { font-weight: 600; word-break: break-all; }
+.ably-orig i { font-style: normal; font-size: 11.5px; color: var(--muted); }
+.ably-pick { margin-top: 10px; }
+.ably-pick .select { width: 100%; }
+.ably-note-row { margin-top: 8px; }
+.ably-note { display: inline-block; font-size: 12px; font-weight: 600; padding: 3px 7px; border-radius: 3px; }
+.ably-note.ok { background: var(--ok-soft); color: var(--ok); }
+.ably-note.warn { background: var(--warn-soft); color: var(--warn); }
+.ably-note.bad { background: var(--err-soft); color: var(--err); }
+.ably-oversell, .ably-warns { margin-top: 8px; font-size: 12px; line-height: 1.55; }
+@media (max-width: 520px) {
+  .ably-grid { grid-template-columns: 1fr; }
+}

@@ -1,9 +1,9 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261216j';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261216j';
-import { readFile } from './lib/import.js?v=20261216j';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217d';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217d';
+import { readFile } from './lib/import.js?v=20261217d';
 import { createLabelPrinter } from './lib/labels.js?v=20261216j';
 import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing } from './lib/active.js?v=20261216j';
 import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261216j';
@@ -11,8 +11,9 @@ import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
 } from './lib/stockexcel.js?v=20261216j';
 import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261216j';
-import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217c';
-import { buildLogenRows, buildLogenWorkbook, logenFileName } from './lib/logenexcel.js?v=20261217b';
+import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217d';
+import { buildLogenRows, buildLogenWorkbook, logenFileName } from './lib/logenexcel.js?v=20261217d';
+import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217d';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
@@ -557,6 +558,199 @@ function downloadLogenExcel() {
   } else {
     toast('로젠 엑셀 ' + rows.length + '건 내려받았습니다 (송장 대기만)', 'ok', 3600);
   }
+}
+
+/* ---------------- 에이블리 주문 붙여넣기 ----------------
+   에이블리는 자동 연동이 안 되므로, 에이블리 셀러스 주문 상세를 통째로 복사해 붙여넣으면
+   assets/lib/ably.js 가 주문번호·수취인·주소·전화·배송메모·옵션(색상/용량)을 읽어
+   재고 상품(SKU)과 맞춘다. 미리보기에서 상품을 바꿀 수 있고,
+   '등록하고 재고 N 빼기' → wms_register_manual_order(DB 009) →
+   에이블리 핑크 배지 + '송장 대기' 주문으로 목록과 로젠 엑셀 대상에 바로 올라간다. */
+
+function ablyErrorText(res) {
+  const r = res || {};
+  const map = {
+    forbidden: forbiddenMessage(r.need || 'can_outbound'),
+    duplicate_order: '이미 등록된 에이블리 주문번호입니다. 같은 주문은 한 번만 등록됩니다.',
+    unknown_sku: '재고에 없는 상품입니다. 미리보기에서 상품을 다시 골라 주세요.',
+    bad_qty: '수량이 올바르지 않습니다.',
+    recipient_missing: '수취인 이름이 없습니다.',
+    order_no_missing: '주문번호를 찾지 못했습니다.',
+    bad_order_no: '주문번호 형식이 맞지 않습니다.',
+    bad_store_id: '에이블리 매장 아이디가 아닙니다.'
+  };
+  return map[r.error] || r.message || String(r.error || '에이블리 주문을 등록하지 못했습니다');
+}
+
+/* 미리보기 카드의 매칭 안내 문구 */
+function ablyMatchNote(res, chosenSku, canRegister) {
+  if (!canRegister) return '<span class="ably-note bad">출고 권한(can_outbound)이 없어 등록할 수 없습니다</span>';
+  if (!chosenSku) return '<span class="ably-note bad">재고 상품을 고르세요</span>';
+  const chosen = ST.products.find((p) => p.sku === chosenSku);
+  if (!chosen) return '<span class="ably-note bad">재고에 없는 상품입니다</span>';
+  if (res.matchType === 'exact' && chosenSku === res.sku) {
+    return '<span class="ably-note ok">자동 매칭 · 옵션(' + esc(res.colorLabel || '') + ' ' + esc(res.storage != null ? res.storage + 'GB' : '') + ')과 정확히 맞는 재고 상품입니다</span>';
+  }
+  const opt = [res.colorLabel || '', res.storage != null ? res.storage + 'GB' : ''].filter(Boolean).join(' ') || '읽지 못함';
+  return '<span class="ably-note warn">확인 필요 · 주문 옵션은 ' + esc(opt) + ' 인데 고른 상품은 ' + esc(formatProductName(chosen.name)) + ' 입니다</span>';
+}
+
+function openAblyPasteModal() {
+  if (!requirePerm('can_outbound')) return;
+  if (!ST.store) { toast('데이터 연결을 확인한 뒤 다시 시도하세요', 'err'); return; }
+
+  const body = document.createElement('div');
+  body.className = 'ably-modal-body';
+  body.innerHTML =
+    '<p class="muted">에이블리 주문 상세 화면을 통째로 복사(Ctrl+C)한 뒤 아래에 붙여넣으세요. 붙여넣는 즉시 자동으로 읽어 미리보기를 만듭니다.</p>' +
+    '<textarea class="input ably-text" data-ably-text rows="5" spellcheck="false" autocomplete="off" aria-label="에이블리 주문서 붙여넣기" placeholder="예) 상품주문정보 조회 [685124133] ... 상품명 ... 옵션정보실버/256G ... 수취인명 ... 배송지 주소 ..."></textarea>' +
+    '<div class="ably-preview" data-ably-preview><div class="ably-empty">아직 붙여넣은 주문이 없습니다. 주문서를 복사해서 위 칸에 붙여넣어 주세요.</div></div>';
+
+  const m = openModal({
+    title: '에이블리 주문 붙여넣기',
+    sub: '주문서를 붙여넣으면 재고 상품을 자동으로 맞추고, 등록하면 재고를 빼고 송장 대기로 올립니다',
+    body: body,
+    footer: '<span class="spacer dim small" data-ably-summary></span>' +
+      '<button class="btn" data-cancel type="button">닫기</button>' +
+      '<button class="btn primary" data-register type="button" disabled>등록하고 재고 빼기</button>'
+  });
+
+  const ta = $('[data-ably-text]', body);
+  const previewEl = $('[data-ably-preview]', body);
+  const regBtn = $('[data-register]', m.el);
+  const sumEl = $('[data-ably-summary]', m.el);
+  let parsed = null;
+  let chosenSku = '';
+  let busy = false;
+  let timer = null;
+
+  function productOptionsHtml(selected) {
+    const list = ST.products.slice().sort(compareStockOrder);
+    if (!list.length) return '<option value="">재고 상품이 없습니다</option>';
+    return list.map((p) => '<option value="' + esc(p.sku) + '"' + (p.sku === selected ? ' selected' : '') + '>' +
+      esc(ablyProductOptionLabel(p)) + '</option>').join('');
+  }
+
+  function updateFooter() {
+    const ok = !!(parsed && parsed.ok);
+    const qty = ok ? Number(parsed.qty || 0) : 0;
+    const valid = !!(ok && chosenSku && ST.products.some((p) => p.sku === chosenSku) && can('can_outbound'));
+    regBtn.disabled = busy || !valid;
+    regBtn.textContent = busy ? '등록 중' : (qty ? '등록하고 재고 ' + qty + ' 빼기' : '등록하고 재고 빼기');
+    if (!sumEl) return;
+    if (!ok) { sumEl.textContent = ''; return; }
+    const bits = ['에이블리', parsed.orderNo, parsed.recipient || '', qty ? qty + '대' : ''];
+    sumEl.textContent = bits.filter(Boolean).join(' · ');
+  }
+
+  function updateNote() {
+    const noteEl = $('[data-ably-note]', previewEl);
+    if (!noteEl || !parsed || !parsed.ok) return;
+    noteEl.innerHTML = ablyMatchNote(parsed, chosenSku, can('can_outbound'));
+    updateFooter();
+  }
+
+  function paintPreview() {
+    const res = parsed;
+    if (!res || res.error === 'empty' || !ta.value.trim()) {
+      previewEl.innerHTML = '<div class="ably-empty">아직 붙여넣은 주문이 없습니다. 주문서를 복사해서 위 칸에 붙여넣어 주세요.</div>';
+      updateFooter();
+      return;
+    }
+    if (!res.ok) {
+      previewEl.innerHTML = '<div class="error-box ably-error"><b>' + esc(res.message || '주문서를 읽지 못했습니다') + '</b></div>';
+      updateFooter();
+      return;
+    }
+    const qty = Number(res.qty || 1);
+    const chosen = ST.products.find((p) => p.sku === chosenSku);
+    const stockNow = chosen ? Number(chosen.stock || 0) : null;
+    const oversell = stockNow != null && stockNow < qty;
+    const warnings = (res.warnings || []).filter(Boolean);
+    previewEl.innerHTML =
+      '<div class="ably-card">' +
+        '<div class="ably-grid">' +
+          '<div class="ably-kv"><span>주문번호</span><b class="mono">' + esc(res.orderNo) + '</b></div>' +
+          '<div class="ably-kv"><span>수량</span><b class="mono">' + esc(qty) + '대</b></div>' +
+          '<div class="ably-kv"><span>수취인</span><b>' + esc(res.recipient || '-') + '</b></div>' +
+          '<div class="ably-kv"><span>연락처</span><b class="mono">' + esc(res.recipientPhone || '-') + '</b></div>' +
+          '<div class="ably-kv wide"><span>배송지 주소</span><b>' + esc(res.address || '-') + '</b></div>' +
+          '<div class="ably-kv wide"><span>배송 메모</span><b>' + esc(res.memo || (res.memo === '' ? '- 없음' : '-')) + '</b></div>' +
+        '</div>' +
+        '<div class="ably-orig"><span>주문 상품</span><b>' + esc(res.productName || '-') + '</b>' +
+          (res.optionRaw ? '<i class="mono">' + esc(res.optionRaw) + '</i>' : '') + '</div>' +
+        '<label class="field ably-pick"><span>매칭된 재고 상품 (바꿀 수 있어요)</span>' +
+          '<select class="select" data-ably-sku>' + productOptionsHtml(chosenSku) + '</select></label>' +
+        '<div class="ably-note-row" data-ably-note>' + ablyMatchNote(res, chosenSku, can('can_outbound')) + '</div>' +
+        (oversell ? '<div class="warn-box ably-oversell">지금 고른 상품의 재고가 ' + esc(stockNow) + '대라, 등록하면 가용 재고가 0보다 작아집니다(예약이 실물을 넘음). 그래도 등록은 됩니다.</div>' : '') +
+        (warnings.length ? '<div class="warn-box ably-warns">' + warnings.map((w) => '<div>· ' + esc(w) + '</div>').join('') + '</div>' : '') +
+      '</div>';
+    updateFooter();
+  }
+
+  function runParse() {
+    parsed = parseAblyOrder(ta.value, ST.products);
+    chosenSku = parsed.ok ? (parsed.sku || '') : '';
+    paintPreview();
+  }
+
+  ta.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(runParse, 120);
+  });
+  ta.addEventListener('paste', () => { clearTimeout(timer); setTimeout(runParse, 40); });
+  previewEl.addEventListener('change', (e) => {
+    const sel = e.target.closest('[data-ably-sku]');
+    if (!sel) return;
+    chosenSku = sel.value;
+    // 고른 상품의 재고 숫자까지 다시 보여 주기 위해 카드만 다시 그린다
+    paintPreview();
+  });
+
+  $('[data-cancel]', m.el).addEventListener('click', m.close);
+  regBtn.addEventListener('click', async () => {
+    if (busy || !parsed || !parsed.ok || !chosenSku) return;
+    if (!requirePerm('can_outbound')) return;
+    const product = ST.products.find((p) => p.sku === chosenSku);
+    if (!product) { toast('재고 상품을 골라 주세요', 'err'); return; }
+    busy = true;
+    updateFooter();
+    try {
+      const res = await ST.store.registerManualOrder({
+        store_id: ABLY_STORE_ID,
+        order_no: parsed.orderNo,
+        sku: chosenSku,
+        qty: parsed.qty,
+        recipient: parsed.recipient,
+        recipient_phone: parsed.recipientPhone,
+        recipient_address: parsed.address,
+        shipping_memo: parsed.memo
+      });
+      if (!res || res.ok === false) {
+        toast(ablyErrorText(res), 'err', 5200);
+        busy = false;
+        updateFooter();
+        if (res && res.error === 'duplicate_order') { try { await reload(); } catch (e) {} renderOutbound(); }
+        return;
+      }
+      const doneQty = Number(res.qty || parsed.qty);
+      const recipient = parsed.recipient || res.recipient || '';
+      const orderNo = res.order_no || parsed.orderNo;
+      const stockNote = res.stock != null ? ' · 남은 재고 ' + res.stock + '대' : '';
+      m.close();
+      try { await reload(); } catch (e) {}
+      renderOutbound();
+      toast('에이블리 주문 등록 · ' + formatProductName(product.name) + ' ' + doneQty + '대 재고 차감' + stockNote + ' · 송장 대기로 올렸습니다', 'ok', 4800);
+      flashOk('에이블리 주문 등록', recipient + ' / ' + orderNo);
+      if (res.oversell) toast('예약이 실물 재고를 넘었습니다. 재고를 확인해 주세요', 'err', 5200);
+    } catch (err) {
+      toast('에이블리 주문을 등록하지 못했습니다: ' + (err && err.message ? err.message : ''), 'err', 5600);
+      busy = false;
+      updateFooter();
+    }
+  });
+
+  setTimeout(() => { try { ta.focus(); } catch (e) {} }, 60);
 }
 
 /* ---------------- 반품 완료 확인 대기 ----------------
@@ -2732,6 +2926,8 @@ function bindGlobal() {
   $('#btnReopenDay').addEventListener('click', () => reopenDay());
   const logenBtn = $('#btnLogenExcel');
   if (logenBtn) logenBtn.addEventListener('click', downloadLogenExcel);
+  const ablyBtn = $('#btnAblyPaste');
+  if (ablyBtn) ablyBtn.addEventListener('click', openAblyPasteModal);
 
   $('#scanMiss').addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-act]');

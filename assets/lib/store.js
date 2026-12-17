@@ -64,7 +64,7 @@ export function resolveShipment(list, target) {
 }
 
 function emptyDb() {
-  return { v: 1, products: [], aliases: [], shipments: [], items: [], logs: [], seq: { item: 0, log: 0, alias: 0 } };
+  return { v: 1, products: [], aliases: [], shipments: [], items: [], logs: [], seq: { item: 0, log: 0, alias: 0, shipment: 0 } };
 }
 
 /* ---------------- local ---------------- */
@@ -281,6 +281,58 @@ export function createLocalStore() {
       });
       save(); emit();
       return this.completeShipment(ship);
+    },
+
+    /* 에이블리 주문 붙여넣기 등록 (로컬 모드)
+       운영과 같은 모양의 송장 대기 행(store_id ABLY_MANUAL, source_mode MANUAL, tracking_no null)을
+       만들고 재고를 차감한다. 로컬에는 예약(reserved) 개념이 없으므로 stock 에서 바로 뺀다. */
+    async registerManualOrder(order) {
+      const o = order || {};
+      const storeId = String(o.store_id || 'ABLY_MANUAL').trim().toUpperCase() || 'ABLY_MANUAL';
+      const orderNo = String(o.order_no || '').trim();
+      const sku = String(o.sku || '').trim();
+      const qty = parseInt(o.qty, 10) || 0;
+      const recipient = String(o.recipient || '').trim();
+      if (!orderNo) return { ok: false, error: 'order_no_missing' };
+      if (!recipient) return { ok: false, error: 'recipient_missing' };
+      if (!sku) return { ok: false, error: 'unknown_sku' };
+      if (qty < 1) return { ok: false, error: 'bad_qty' };
+      if (db.shipments.some((s) => String(s.order_no || '') === orderNo && String(s.store_id || '').toUpperCase().indexOf('ABLY') === 0)) {
+        return { ok: false, error: 'duplicate_order' };
+      }
+      const product = db.products.find((p) => p.sku === sku);
+      if (!product) return { ok: false, error: 'unknown_sku' };
+      const memo = String(o.shipping_memo || '').trim() === '-' ? '' : String(o.shipping_memo || '').trim();
+      const sid = (db.seq.shipment || 0) + 1;
+      db.seq.shipment = sid;
+      db.shipments.push({
+        shipment_id: sid, tracking_no: null,
+        recipient: recipient, recipient_phone: String(o.recipient_phone || '').trim(),
+        recipient_address: String(o.recipient_address || '').trim(), shipping_memo: memo,
+        total_qty: qty, status: 'pending', tags: [], batch_label: '', center: '',
+        awaiting_tracking: true, store_id: storeId, source_mode: 'MANUAL',
+        order_no: orderNo, completed_at: null, created_at: nowIso(), updated_at: nowIso()
+      });
+      db.items.push({
+        id: ++db.seq.item, shipment_id: sid, tracking_no: null,
+        order_item_id: null, order_id: orderNo, item_source: 'MANUAL',
+        sku: sku, raw_item_name: product.name, clean_item_name: product.name,
+        tag: '', required_qty: qty, scanned_qty: 0, is_addition: false, is_canceled: false
+      });
+      const before = product.stock || 0;
+      product.stock = Math.max(0, before - qty);
+      product.updated_at = nowIso();
+      db.logs.push({
+        id: ++db.seq.log, type: 'ADJUST', tracking_no: '', recipient: recipient, sku: sku,
+        product_name: product.name, qty_change: product.stock - before, stock_after: product.stock,
+        note: '에이블리 주문 등록 (' + orderNo + ')', created_at: nowIso()
+      });
+      save(); emit();
+      return {
+        ok: true, shipment_id: sid, store_id: storeId, order_no: orderNo, sku: sku,
+        product_name: product.name, qty: qty, recipient: recipient,
+        stock: product.stock, reserved_qty: qty, outbox_pushed: 0
+      };
     },
 
     /* 반품 확인은 운영 DB 기능이다(로컬에는 반품 대기 자체가 없다). */
@@ -679,6 +731,38 @@ export function createCloudStore(url, anonKey, opts) {
       const res = await must(client.rpc('wms_complete_shipment', { p_tracking: ship.tracking_no }), 'wms_complete_shipment');
       await store.refresh(); emit();
       return res;
+    },
+
+    /* 에이블리 주문 붙여넣기 등록 (마이그레이션 009)
+       DB 함수 wms_register_manual_order 가 한 트랜잭션으로
+         송장 대기 행(store_id ABLY_MANUAL, source_mode MANUAL) + 품목 + 주문 연결 + 예약 +p_qty +
+         products.stock 가용 미러 + stock_sync_outbox 즉시 적재까지 끝낸다.
+       같은 주문번호면 duplicate_order 를 돌려주므로 두 번 눌러도 재고가 두 번 빠지지 않는다. */
+    async registerManualOrder(order) {
+      const o = order || {};
+      const args = {
+        p_store_id: String(o.store_id || 'ABLY_MANUAL'),
+        p_order_no: String(o.order_no || '').trim(),
+        p_sku: String(o.sku || '').trim(),
+        p_qty: Number(o.qty) || 0,
+        p_recipient: String(o.recipient || '').trim(),
+        p_recipient_phone: String(o.recipient_phone || '').trim(),
+        p_recipient_address: String(o.recipient_address || '').trim(),
+        p_shipping_memo: String(o.shipping_memo || '').trim()
+      };
+      const res = await client.rpc('wms_register_manual_order', args);
+      if (res.error) {
+        if (missingFunction(res.error)) {
+          const err = new Error('서버에 에이블리 주문 등록 기능(마이그레이션 009)이 아직 적용되지 않았습니다.');
+          err.code = 'MISSING_RPC';
+          throw err;
+        }
+        const err = new Error(res.error.message || '에이블리 주문을 등록하지 못했습니다');
+        err.code = res.error.code;
+        throw err;
+      }
+      await store.refresh(); emit();
+      return res.data || { ok: true };
     },
 
     /* 반품 완료 확인: 'restock'(양품 재고 +1) / 'discard'(파손·폐기 재고 유지).
