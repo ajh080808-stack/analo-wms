@@ -1,31 +1,31 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217j';
-import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217j';
-import { readFile } from './lib/import.js?v=20261217j';
-import { createLabelPrinter } from './lib/labels.js?v=20261217j';
-import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder, isAblyPackingReady, isAblyPackingWaiting, isAblyTrackingIssued, needsTracking } from './lib/active.js?v=20261217j';
-import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217j';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217k';
+import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217k';
+import { readFile } from './lib/import.js?v=20261217k';
+import { createLabelPrinter } from './lib/labels.js?v=20261217k';
+import { kstDateKey, splitShipments, dayState, isActiveToday, isTrackingMissing, isAblyManualOrder, isAblyPackingReady, isAblyPackingWaiting, isAblyTrackingIssued, needsTracking } from './lib/active.js?v=20261217k';
+import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from './lib/dayclose.js?v=20261217k';
 import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
-} from './lib/stockexcel.js?v=20261217j';
-import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217j';
-import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217j';
+} from './lib/stockexcel.js?v=20261217k';
+import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217k';
+import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217k';
 import {
   canDispatch, dispatchChannelLabel, dispatchPlatform, isValidTracking, normalizeTrackingInput
-} from './lib/dispatch.js?v=20261217j';
-import { buildLogenRows, buildLogenWorkbook, logenFileName, logenTargets, pruneLogenSelection, isLogenTarget } from './lib/logenexcel.js?v=20261217j';
-import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217j';
+} from './lib/dispatch.js?v=20261217k';
+import { buildLogenRows, buildLogenWorkbook, logenFileName, logenTargets, pruneLogenSelection, isLogenTarget } from './lib/logenexcel.js?v=20261217k';
+import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217k';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
   createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage
-} from './lib/auth.js?v=20261217j';
+} from './lib/auth.js?v=20261217k';
 import {
   botSettingsWithDefaults, botActionLabel, botResultLabel, botResultKind, botOrderTail,
   botSummary, countTodayBotActions, sortBotLogsDesc, maxBotLogId, maxShipmentId,
   pickFreshBotLogs, pickFreshShipments, buildBotNotifications, buildShipmentNotification
-} from './lib/bot.js?v=20261217j';
+} from './lib/bot.js?v=20261217k';
 
 /* ---------------- 유틸 ---------------- */
 
