@@ -231,8 +231,11 @@ export function createLocalStore(opts) {
       ship.carrier_code = ship.carrier_code || 'KGB';
       ship.updated_at = now;
       db.items.forEach((it) => {
-        if (it.shipment_id != null && String(it.shipment_id) === String(ship.shipment_id)) it.tracking_no = tracking;
-        else if (String(it.tracking_no || '') === '' && it.shipment_id == null && ship.shipment_id == null) it.tracking_no = tracking;
+        const sameShipment = it.shipment_id != null && String(it.shipment_id) === String(ship.shipment_id);
+        /* 옛 로컬 데이터(shipment_id 없음)는 주문번호로만 같은 건을 찾는다. 관계없는 품목은 건드리지 않는다. */
+        const legacy = it.shipment_id == null && ship.shipment_id == null
+          && String(it.order_id || '') === String(ship.order_no || '');
+        if (sameShipment || legacy) it.tracking_no = tracking;
       });
       save(); emit();
       const label = dispatchChannelLabel(ship) || '쇼핑몰';
