@@ -11,6 +11,7 @@ import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
 } from './lib/stockexcel.js?v=20261216j';
 import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261216j';
+import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217c';
 import { buildLogenRows, buildLogenWorkbook, logenFileName } from './lib/logenexcel.js?v=20261217b';
 import {
   PERMISSION_KEYS, PERMISSION_LABELS, LOCAL_PERMISSIONS,
@@ -805,6 +806,7 @@ function listRowHtml(s, group, active, prodMap) {
   const items = itemsOf(s);
   const scanned = items.reduce((a, b) => a + Math.min(b.scanned_qty, b.required_qty), 0);
   const qty = items.reduce((a, b) => a + b.required_qty, 0) || s.total_qty || 0;
+  const chan = channelBadge(s);
   const tags = [];
   if (group === 'ready') tags.push('<span class="badge blue">검수 가능</span>');
   else if (group === 'wait') tags.push('<span class="badge neutral">송장 대기</span>');
@@ -820,8 +822,8 @@ function listRowHtml(s, group, active, prodMap) {
     }).join(' / ')
     : '품목 없음';
   return '<div class="olrow ' + group + (active === shipmentKey(s) ? ' active' : '') + '" data-ship="' + esc(shipmentKey(s)) + '"' +
-      ' role="button" tabindex="0" aria-label="' + esc((s.recipient || '수하인 없음') + ' ' + shipLabel(s)) + '">' +
-    '<div class="olrow-line"><span class="olrow-name">' + esc(s.recipient || '수하인 없음') + '</span>' + tags.join('') + '</div>' +
+      ' role="button" tabindex="0" aria-label="' + esc((s.recipient || '수하인 없음') + (chan ? ' ' + chan.label : '') + ' ' + shipLabel(s)) + '">' +
+    '<div class="olrow-line"><span class="olrow-name">' + esc(s.recipient || '수하인 없음') + '</span>' + channelBadgeHtml(s) + tags.join('') + '</div>' +
     '<div class="olrow-sub">' +
       '<span class="olrow-track">' + trackingHtml(s) + (group === 'past' ? ' <span class="olrow-date">' + esc(shortDate(s.created_at)) + '</span>' : '') + '</span>' +
       '<span class="olrow-items">' + esc(summary) + '</span>' +
@@ -980,6 +982,7 @@ function renderTicket() {
   wrap.innerHTML = '<div class="ticket' + (doneShip ? ' is-done' : '') + '">' +
     '<div class="ticket-top">' +
       '<div class="ticket-tags">' +
+        channelBadgeHtml(ship) +
         '<span class="badge ' + (doneShip ? 'ok' : noTrack ? 'neutral' : 'blue') + '">' + (doneShip ? '검수 완료' : noTrack ? '송장 대기' : '검수 중') + '</span>' +
         (noTrack || doneShip ? '' : ticketDayBadge(ship)) +
         (ship.tags || []).map(badgeHtml).join('') +

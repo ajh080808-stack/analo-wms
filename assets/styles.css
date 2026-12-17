@@ -324,6 +324,27 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 .badge.err { background: var(--err-soft); color: var(--err); border-color: #eab8b4; }
 .badge.blue { background: #e8eefc; color: var(--blue-ink); border-color: #c4d2f7; }
 
+/* 판매처 배지 — 이 주문이 어느 쇼핑몰에서 들어왔는지(네이버·카페24 …).
+   수하인 이름 옆에 붙어도 줄을 밀지 않게 작고 단단하게, 모바일에서도 한 줄 유지. */
+.ch {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.ch.naver { background: #e6f8ec; color: #067a41; border-color: #b6e3c6; }
+.ch.cafe24 { background: #e9effd; color: var(--blue-ink); border-color: #c3d2f8; }
+.ch.coupang { background: #fff1e6; color: #a8410a; border-color: #f5cead; }
+.ch.ably { background: #fdeef4; color: #a8155f; border-color: #f5c2d8; }
+.ch.excel { background: #eef1f4; color: #4a5563; border-color: #dfe3e8; }
+
 .ticket-progress { font-family: var(--mono); font-size: 15px; font-weight: 700; color: var(--ink-2); }
 .ticket-progress b { font-size: 20px; }
 
