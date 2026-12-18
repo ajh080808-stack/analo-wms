@@ -965,7 +965,11 @@ const TT = {
   loaded: false,
   pollTimer: null,
   seen: new Set(),
-  pane: 'list'
+  pane: 'list',
+  /* 배너(#talkAlert): 닫힌 문의 기억 + 15초 자동 닫힘 타이머 */
+  alertSnooze: {},
+  alertTimer: null,
+  alertKey: ''
 };
 
 function ttSyncUrl() { return (cfg && cfg.syncUrl) || ''; }
@@ -1018,16 +1022,20 @@ function applyTitle() {
   }
 }
 
+/* 새 톡톡 문의 배너는 15초 뒤 저절로 닫힌다(서버 확인 처리 없이 화면에서만). */
+const TALK_ALERT_AUTO_CLOSE_MS = 15000;
+
 function renderTalkAlert() {
   const box = $('#talkAlert');
-  const list = (TT.threads || []).filter((t) => t && t.ack_status === 'UNREAD' && !t.is_sample);
-  TT.unread = list.length;
+  const unread = (TT.threads || []).filter((t) => t && t.ack_status === 'UNREAD' && !t.is_sample);
+  TT.unread = unread.length;
   paintTtDots();
   applyTitle();
+  /* 이미 닫은 문의는 다시 띄우지 않는다. 단 그 사이에 새 메시지가 오면 다시 알린다. */
+  const list = unread.filter((t) => !talkAlertSnoozed(t));
   if (!box) return;
   if (!list.length) {
-    box.hidden = true;
-    box.innerHTML = '';
+    hideTalkAlert();
     return;
   }
   const rows = list.slice(0, 5).map((t) => {
@@ -1042,25 +1050,100 @@ function renderTalkAlert() {
   box.hidden = false;
   box.innerHTML = '<div class="talk-alert-card" role="alertdialog" aria-label="새 톡톡 문의">' +
     '<div class="talk-alert-head">' +
-      '<div><div class="talk-alert-title">💬 새 톡톡 문의 ' + list.length + '건</div>' +
-      '<div class="talk-alert-sub">답변을 보내거나 확인을 누르기 전까지 사라지지 않습니다</div></div>' +
+      '<div><div class="talk-alert-title">💬 새 톡톡 문의 ' + unread.length + '건</div>' +
+      '<div class="talk-alert-sub">15초 뒤 자동으로 닫히며, 확인을 누르면 바로 닫힙니다</div></div>' +
+      '<button class="btn small" type="button" data-tt-ack="1">확인</button>' +
       '<button class="btn small primary" type="button" data-tt-go="1">첫 문의 열기</button>' +
     '</div>' +
     '<ul class="talk-alert-rows">' + rows + '</ul>' +
     '</div>';
+  /* 표시 대상이 바뀐 경우에만 15초를 다시 센다(폴링마다 타이머가 밀리지 않게) */
+  const key = list.map((t) => String(t.thread_id)).join(',');
+  if (TT.alertKey !== key) {
+    TT.alertKey = key;
+    talkAlertSnooze(list);
+  }
+  if (TT.alertTimer) clearTimeout(TT.alertTimer);
+  TT.alertTimer = setTimeout(() => {
+    TT.alertTimer = null;
+    /* 자동으로 닫힐 때는 서버에 확인 처리(ack)하지 않는다 — 초록 점·미확인 목록은 그대로 남는다. */
+    hideTalkAlert();
+  }, TALK_ALERT_AUTO_CLOSE_MS);
+}
+
+function talkAlertSnoozed(t) {
+  const key = String(t.thread_id);
+  if (!(key in TT.alertSnooze)) return false;
+  return String(TT.alertSnooze[key] || '') === String(t.last_message_at || '');
+}
+
+function talkAlertSnooze(list) {
+  (list || []).forEach((t) => {
+    if (t) TT.alertSnooze[String(t.thread_id)] = String(t.last_message_at || '');
+  });
+}
+
+function hideTalkAlert() {
+  if (TT.alertTimer) { clearTimeout(TT.alertTimer); TT.alertTimer = null; }
+  TT.alertKey = '';
+  const box = $('#talkAlert');
+  if (box) { box.hidden = true; box.innerHTML = ''; }
+}
+
+/* 배너만 닫는다(서버 ack 없음). 지금 뜬 미확인 문의는 다시 띄우지 않고,
+   초록 점·미확인 N건 목록에는 그대로 남긴다. */
+function dismissTalkAlert() {
+  talkAlertSnooze((TT.threads || []).filter((t) => t && t.ack_status === 'UNREAD' && !t.is_sample));
+  hideTalkAlert();
+}
+
+/* [확인]: 지금 배너에 뜬 미확인 문의를 모두 확인 처리한다. 서버 응답을 기다리지 않고 먼저 닫는다. */
+async function ttAckAlert() {
+  const targets = (TT.threads || []).filter((t) => t && t.ack_status === 'UNREAD' && !t.is_sample);
+  targets.forEach((t) => { t.ack_status = 'ACKED'; });
+  TT.unread = 0;
+  hideTalkAlert();
+  paintTtDots();
+  applyTitle();
+  if (ST.view === 'talktalk') renderTalktalk();
+  if (!targets.length) return true;
+  let failed = 0;
+  for (const t of targets) {
+    const res = await ttCall(ackThread, t.thread_id);
+    if (!res.ok) failed += 1;
+  }
+  if (failed) {
+    toast('확인 처리 ' + failed + '건을 서버에 저장하지 못했습니다', 'err', 4200);
+    sndErr();
+    await loadTalktalk(true);
+    if (ST.view === 'talktalk') renderTalktalk();
+    return false;
+  }
+  toast(targets.length + '건 확인 처리했습니다', 'ok', 2400);
+  sndOk();
+  return true;
 }
 
 function bindTalkAlert() {
   const box = $('#talkAlert');
   if (!box) return;
   box.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-tt-ack]')) {
+      await ttAckAlert();
+      return;
+    }
     if (e.target.closest('[data-tt-go]')) {
-      const first = (TT.threads || []).find((t) => t.ack_status === 'UNREAD' && !t.is_sample);
-      if (first) { setView('talktalk'); await ttSelect(first.thread_id); }
+      const first = (TT.threads || []).find((t) => t && t.ack_status === 'UNREAD' && !t.is_sample);
+      dismissTalkAlert();
+      if (first) {
+        setView('talktalk');
+        await ttSelect(first.thread_id);
+      }
       return;
     }
     const row = e.target.closest('[data-tt-open]');
     if (row) {
+      dismissTalkAlert();
       setView('talktalk');
       await ttSelect(row.dataset.ttOpen);
     }
@@ -1085,17 +1168,9 @@ async function loadTalktalk(quiet) {
     const fresh = TT.threads.filter((t) => shouldAlert(t, TT.seen));
     fresh.forEach((t) => TT.seen.add(String(t.thread_id)));
     if (fresh.length) {
+      /* 화면 안 파란 배너(#talkAlert) 하나로만 알린다 — 오른쪽 아래 PC 팝업은 톡톡에서 끈다(2026-12-18 요청).
+         판매 알림(renderSaleAlerts)의 PC 알림은 그대로 둔다. */
       sndComplete(); buzz([40, 40, 40]);
-      if (notificationsAllowed()) {
-        showDesktopNotification({
-          view: 'talktalk',
-          badge: '💬',
-          title: '새 톡톡 문의 ' + fresh.length + '건',
-          body: (fresh[0].display_name || '고객') + ' · ' + intentLabel(fresh[0].intent),
-          requireInteraction: true,
-          tag: 'talktalk-' + fresh[0].thread_id
-        });
-      }
     }
     renderTalkAlert();
     if (ST.view === 'talktalk') renderTalktalk();
@@ -1117,6 +1192,9 @@ async function ttSelect(threadId) {
   }
   TT.detail = res.body || {};
   TT.draftValue = draftText(TT.detail.draft);
+  /* 배너에서 들어온 문의는 배너를 닫아 화면을 가리지 않게 한다. 확인 처리(ack)는 [확인] 버튼에서만 한다. */
+  const openedRow = (TT.threads || []).find((t) => String(t.thread_id) === String(threadId));
+  if (openedRow && openedRow.ack_status === 'UNREAD') dismissTalkAlert();
   renderTalktalk();
   const ta = $('[data-tt-text]');
   if (ta && !isTouch()) setTimeout(() => { try { ta.focus(); } catch (e) {} }, 40);

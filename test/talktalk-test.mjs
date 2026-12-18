@@ -112,6 +112,11 @@ check(appSrc.includes('view-talktalk') || appSrc.includes("'talktalk'"), 'app.js
 check(appSrc.includes('ttCall(fetchThreads') && appSrc.includes('ttCall(draftAction') && appSrc.includes('ttCall(simulate'),
   'app.js 는 lib 함수로만 서버를 부른다');
 check(appSrc.includes('renderTalkAlert') && appSrc.includes('applyTitle'), 'app.js: 확인 전까지 남는 알림 배선');
+check(appSrc.includes('data-tt-ack') && appSrc.includes('ttAckAlert'), 'app.js: 배너 [확인] 버튼 → ackThread');
+check(appSrc.includes('TALK_ALERT_AUTO_CLOSE_MS = 15000'), 'app.js: 배너 15초 자동 닫힘');
+check(appSrc.includes('15초 뒤 자동으로 닫히며, 확인을 누르면 바로 닫힙니다'), 'app.js: 배너 안내 문구가 실제 동작과 같다');
+check(!appSrc.includes("tag: 'talktalk-'"), 'app.js: 톡톡 새 문의 PC 데스크톱 팝업은 띄우지 않는다');
+check(appSrc.includes('showDesktopNotification(Object.assign({ view: \'bot\' }'), 'app.js: 봇·판매 알림 PC 팝업은 그대로');
 check(appSrc.includes('talktalk.js'), 'app.js: talktalk.js import');
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 check(html.includes('data-view="talktalk"'), 'index.html: 톡톡 AI 탭');
