@@ -53,6 +53,14 @@ for (let i = 0; i < count; i++) {
 const printer = createLabelPrinter({ toast: () => {} });
 printer.open(products);
 
+/* start=96 처럼 주면 시작 칸 입력칸에 넣은 것과 같은 경로로 반영한다. */
+if (q.has('start')) {
+  const si = document.querySelector('#lvStartSlot');
+  si.value = q.get('start');
+  si.dispatchEvent(new Event('input', { bubbles: true }));
+  si.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
 const done = () => { window.__labelReady = true; };
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => setTimeout(done, 300));
 else setTimeout(done, 450);
@@ -102,7 +110,16 @@ window.__labelInfo = () => {
     slotRect: slots[0] ? measure(slots[0]) : null,
     lastSlotRect: slots.length ? measure(slots[slots.length - 1]) : null,
     tinyCount: document.querySelectorAll('.lbl-tiny').length,
-    tinyFonts: [...document.querySelectorAll('.lbl-tiny')].slice(0, 4).map((el) => ({ cls: el.className, size: getComputedStyle(el).fontSize, text: el.textContent }))
+    tinyFonts: [...document.querySelectorAll('.lbl-tiny')].slice(0, 4).map((el) => ({ cls: el.className, size: getComputedStyle(el).fontSize, text: el.textContent })),
+    startSlot: document.querySelector('#lvStartSlot') ? document.querySelector('#lvStartSlot').value : null,
+    startNote: document.querySelector('#lvStartNote') ? document.querySelector('#lvStartNote').textContent : null,
+    countText: document.querySelector('#lvCount') ? document.querySelector('#lvCount').textContent : null,
+    skipped: slots.filter((s) => s.classList.contains('skipped')).length,
+    startCell: slots.findIndex((s) => s.classList.contains('start')),
+    pageTags: pages.map((p) => (p.querySelector('.page-tag') || {}).textContent || ''),
+    pageFilled: pages.map((p) => p.querySelectorAll('.label-slot.filled').length),
+    pageSkipped: pages.map((p) => p.querySelectorAll('.label-slot.skipped').length),
+    firstEmptyCell: (() => { const i = slots.findIndex((s) => !s.classList.contains('filled') && !s.classList.contains('skipped')); return i; })()
   };
 };
 </script>

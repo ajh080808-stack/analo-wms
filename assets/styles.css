@@ -839,6 +839,9 @@ body.label-open { overflow: hidden; }
 .lv-item-side { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .lv-qty { width: 58px; height: 30px; padding: 0 6px; font-size: 12.5px; text-align: right; }
 .lv-total { margin-top: 9px; font-size: 12.5px; color: var(--muted); }
+.lv-start-note { margin-top: 8px; font-size: 11.5px; line-height: 1.55; color: var(--ink-2); background: #f3f6f9; border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 6px 8px; word-break: keep-all; }
+.lv-start-note:empty { display: none; }
+.lv-start-note b { color: var(--ink); font-family: var(--mono); }
 .lv-total b { font-family: var(--mono); font-size: 14px; color: var(--ink); }
 .lv-warn { color: var(--warn); }
 
@@ -858,6 +861,13 @@ body.label-open { overflow: hidden; }
 @media screen {
   .label-slot.empty { background: #fff; }
   .label-slot::after { display: block; border: 0.2mm dashed #c5ced8; }
+  /* 시작 칸(앞 칸 건너뛰기): 1쪽 도면 칸을 누르면 그 칸이 시작 칸이 된다. */
+  .label-page.pickable .label-slot { cursor: pointer; }
+  .label-page.pickable .label-slot:hover { outline: 0.5mm solid #8ab4f8; outline-offset: -0.5mm; z-index: 2; }
+  .label-slot.skipped { background: repeating-linear-gradient(135deg, #dfe4ea 0 1.4mm, #eef1f4 1.4mm 2.8mm); }
+  .label-slot.skipped::after { border-color: #aeb8c2; }
+  .label-slot.start { outline: 0.7mm solid #2563eb; outline-offset: -0.35mm; z-index: 3; }
+  .label-slot.start::before { content: '시작'; position: absolute; z-index: 4; left: 50%; bottom: 0; transform: translateX(-50%); background: #2563eb; color: #fff; font-size: 6px; font-weight: 700; line-height: 1; padding: 2px 3px; border-radius: 2px 2px 0 0; pointer-events: none; white-space: nowrap; }
 }
 
 .label { box-sizing: border-box; background: #fff; border: 1px dashed #c2c9d1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.7mm; overflow: hidden; }
@@ -915,6 +925,11 @@ body.label-open { overflow: hidden; }
   .label-page.exact .label { break-inside: auto; page-break-inside: auto; outline: 0 !important; border: 0 !important; }
   .label-slot::after { display: none !important; }
   .label-page.exact.cut .label-slot::after { display: block !important; border: 0.2mm dashed #9aa3ad !important; }
+  /* 건너뛴 앞 칸에는 재단선까지 포함해 아무것도 찍지 않는다. */
+  .label-page.exact.cut .label-slot.skipped::after { display: none !important; }
+  .label-slot.skipped { background: none !important; }
+  .label-slot.start { outline: 0 !important; }
+  .label-slot.start::before { display: none !important; content: none !important; }
   .lbl-tiny { color: #000 !important; }
   .lbl-sku, .lbl-name, .lbl-nocode { color: #000 !important; }
   * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }

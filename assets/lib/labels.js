@@ -46,7 +46,8 @@ const DEFAULT_SET = {
   showSku: true,
   cutline: true,
   offX: 0,
-  offY: 0
+  offY: 0,
+  startSlot: 1
 };
 
 const ICON_X = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
@@ -88,6 +89,28 @@ export function exactSheetSize(p) {
     right: p.padX + p.cols * p.cellW + (p.cols - 1) * p.gapX,
     bottom: p.padY + p.rows * p.cellH + (p.rows - 1) * p.gapY
   };
+}
+
+/* 시작 칸(1-based)을 도면 칸 수 안으로 맞춘다. 아이라벨 880은 1~280, CL923은 1~230. */
+export function clampStartSlot(slot, count) {
+  const max = Math.max(1, Math.floor(num(count, 1)));
+  const n = Math.floor(num(slot, 1));
+  if (!(n >= 1)) return 1;
+  return Math.min(max, n);
+}
+
+/* exact 규격에서 시작 칸(0-based)을 반영해 라벨을 쪽별로 나눈다.
+   이미 쓴 앞 칸을 건너뛰고 1쪽은 start 칸부터 채우며, 2쪽부터는 0번 칸부터 채운다.
+   반환: [{ start: 이 쪽 채우기 시작 칸(0-based), items: [상품, ...] }, ...] */
+export function paginateExact(seq, perPage, startIndex) {
+  const per = Math.max(1, Math.floor(num(perPage, 1)));
+  const start = Math.max(0, Math.min(per - 1, Math.floor(num(startIndex, 0))));
+  const out = [];
+  if (!seq || !seq.length) return out;
+  const head = seq.slice(0, per - start);
+  out.push({ start: start, items: head });
+  for (let i = head.length; i < seq.length; i += per) out.push({ start: 0, items: seq.slice(i, i + per) });
+  return out;
 }
 
 /* exact 규격 QR: 글자 유무에 따라 QR 크기와 아주 작은 글자 줄을 정한다(mm).
@@ -237,6 +260,17 @@ export function createLabelPrinter(deps) {
         '</div>' +
         '<div class="lv-hint">프린터가 종이를 조금 밀어 넣을 때만 쓰세요. 양수면 오른쪽, 아래로 밀립니다. 보정은 QR·글자에만 적용되고 도면 칼선은 규격 위치 그대로입니다. 인쇄에도 그대로 반영됩니다.</div>' +
       '</div>' +
+      '<div class="lv-group" id="lvStartOpts" hidden>' +
+        '<div class="lv-row">' +
+          '<div class="lv-label">시작 칸 (앞 칸 건너뛰기)</div>' +
+          '<button class="btn small ghost" type="button" id="lvStartReset">1번 칸으로</button>' +
+        '</div>' +
+        '<label class="field"><span>시작 칸 번호</span>' +
+          '<input class="input mono" id="lvStartSlot" type="number" step="1" min="1" max="280" value="1" />' +
+        '</label>' +
+        '<div class="lv-start-note" id="lvStartNote"></div>' +
+        '<div class="lv-hint">이미 인쇄해 쓴 칸은 건너뛰고 이 칸부터 새로 찍습니다. 도면 미리보기에서 칸을 직접 눌러도 시작 칸이 바뀝니다. 건너뛴 앞 칸에는 아무것도 찍히지 않고, 다음 쪽부터는 1번 칸부터 채웁니다.</div>' +
+      '</div>' +
       '<div class="lv-group" id="lvSheetOpts">' +
         '<div class="lv-grid2">' +
           '<label class="field"><span>페이지 여백</span>' +
@@ -307,6 +341,7 @@ export function createLabelPrinter(deps) {
 
     $('#lvPreset').addEventListener('change', (e) => {
       state.preset = e.target.value;
+      state.startSlot = 1;
       if (preset().exact) {
         /* 칸이 작은 규격은 QR만 가운데에 찍는 쪽이 깔끔하다. 글자는 옵션으로 다시 켤 수 있다. */
         state.format = 'qr';
@@ -337,6 +372,42 @@ export function createLabelPrinter(deps) {
       if (ox) ox.value = '0';
       if (oy) oy.value = '0';
       render();
+    });
+
+    $('#lvStartSlot').addEventListener('input', (e) => {
+      const p = preset();
+      if (!p.exact) return;
+      state.startSlot = clampStartSlot(num(e.target.value, 1), p.cols * p.rows);
+      render();
+    });
+    $('#lvStartSlot').addEventListener('change', (e) => {
+      const p = preset();
+      if (!p.exact) return;
+      state.startSlot = clampStartSlot(num(e.target.value, 1), p.cols * p.rows);
+      e.target.value = String(state.startSlot);
+      render();
+    });
+    $('#lvStartReset').addEventListener('click', () => {
+      state.startSlot = 1;
+      const si = $('#lvStartSlot');
+      if (si) si.value = '1';
+      render();
+    });
+    /* 도면 칸 클릭 = 그 칸을 시작 칸으로. 1쪽(도면 첫 장)의 칸만 고른다. */
+    paper.addEventListener('click', (e) => {
+      const p = preset();
+      if (!p || !p.exact) return;
+      const slot = e.target.closest('.label-slot');
+      if (!slot) return;
+      const pageEl = slot.closest('.label-page');
+      if (!pageEl || pageEl.dataset.page !== '1') return;
+      const idx = num(slot.dataset.cell, -1);
+      if (idx < 0) return;
+      const next = clampStartSlot(idx + 1, p.cols * p.rows);
+      if (next === clampStartSlot(state.startSlot, p.cols * p.rows)) return;
+      state.startSlot = next;
+      render();
+      toast(next + '번 칸부터 인쇄합니다', 'ok', 1600);
     });
 
     $('#lvMargin').addEventListener('change', (e) => {
@@ -576,21 +647,28 @@ export function createLabelPrinter(deps) {
   }
 
   /* exact 규격 한 쪽: 빈 칸까지 칸 수만큼 슬롯을 도면 좌표(mm)로 절대 배치한다.
-     화면에서는 빈 칸까지 칼선 도면이 보이고, 인쇄에서는 '재단선'을 켠 경우에만 슬롯 칼선이 찍힌다. */
-  function exactPageHtml(page, p, size, pageCls, pageStyle, pageIndex, pageCount) {
+     화면에서는 빈 칸까지 칼선 도면이 보이고, 인쇄에서는 '재단선'을 켠 경우에만 슬롯 칼선이 찍힌다.
+     pg = { start: 채우기 시작 칸(0-based), items: [상품, ...] }.
+     1쪽은 start 앞 칸을 건너뛴 칸(skipped)으로 두고(인쇄에는 아무것도 찍지 않음),
+     도면의 칸을 누르면 그 칸이 바로 시작 칸이 된다. 2쪽부터는 start 가 항상 0 이다. */
+  function exactPageHtml(pg, p, size, pageCls, pageStyle, pageIndex, pageCount) {
     const count = p.cols * p.rows;
+    const pickable = pageIndex === 0;
     const slots = [];
     for (let idx = 0; idx < count; idx++) {
       const pos = exactSlotRect(p, idx);
       const style = 'transform:translate(' + pos.left.toFixed(2) + 'mm,' + pos.top.toFixed(2) + 'mm);width:' + pos.width + 'mm;height:' + pos.height + 'mm' +
         (p.radius ? ';--cell-r:' + p.radius + 'mm' : '');
-      const r = page[idx];
+      const skipped = pickable && idx < pg.start;
+      const r = idx >= pg.start ? pg.items[idx - pg.start] : null;
+      let cls = 'label-slot ' + (skipped ? 'skipped' : r ? 'filled' : 'empty');
+      if (pickable && idx === pg.start) cls += ' start';
       slots.push(r
-        ? '<div class="label-slot filled" data-cell="' + idx + '" style="' + style + '">' + labelHtml(r, size, p) + '</div>'
-        : '<div class="label-slot empty" data-cell="' + idx + '" style="' + style + '"></div>');
+        ? '<div class="' + cls + '" data-cell="' + idx + '" style="' + style + '">' + labelHtml(r, size, p) + '</div>'
+        : '<div class="' + cls + '" data-cell="' + idx + '" style="' + style + '"></div>');
     }
-    return '<div class="' + pageCls + '" data-page="' + (pageIndex + 1) + '" style="' + pageStyle + '">' +
-      '<span class="page-tag">' + (pageIndex + 1) + ' / ' + pageCount + '쪽</span>' + slots.join('') + '</div>';
+    return '<div class="' + pageCls + (pickable ? ' pickable' : '') + '" data-page="' + (pageIndex + 1) + '" style="' + pageStyle + '">' +
+      '<span class="page-tag">' + (pageIndex + 1) + ' / ' + pageCount + '쪽' + (pickable && pg.start ? ' · ' + (pg.start + 1) + '번 칸부터' : '') + '</span>' + slots.join('') + '</div>';
   }
 
   function hasLabels() {
@@ -613,8 +691,14 @@ export function createLabelPrinter(deps) {
       for (let i = 0; i < n && seq.length < MAX_LABELS; i++) seq.push(r);
     });
     const cut = seq.length < totalLabels();
-    const pages = [];
-    for (let i = 0; i < seq.length; i += perPage) pages.push(seq.slice(i, i + perPage));
+    const startIdx = p.exact ? clampStartSlot(state.startSlot, perPage) - 1 : 0;
+    let pages;
+    if (p.exact) {
+      pages = paginateExact(seq, perPage, startIdx);
+    } else {
+      pages = [];
+      for (let i = 0; i < seq.length; i += perPage) pages.push(seq.slice(i, i + perPage));
+    }
 
     const pageStyle = p.kind === 'roll'
       ? 'width:' + p.w + 'mm;height:' + p.h + 'mm;padding:0;gap:0'
@@ -623,18 +707,21 @@ export function createLabelPrinter(deps) {
         : 'width:' + p.w + 'mm;height:' + p.h + 'mm;padding:' + state.margin + 'mm;gap:' + state.gap + 'mm';
     const pageCls = 'label-page' + (p.exact ? ' exact' + (state.cutline ? ' cut' : '') : '');
 
-    paper.innerHTML = pages.length
-      ? pages.map((page, i) => p.exact
-          ? exactPageHtml(page, p, size, pageCls, pageStyle, i, pages.length)
-          : '<div class="' + pageCls + '" style="' + pageStyle + '">' +
-              '<span class="page-tag">' + (i + 1) + ' / ' + pages.length + '쪽</span>' +
-              page.map((r) => labelHtml(r, size, p)).join('') +
-            '</div>'
-        ).join('')
-      : '<div class="lv-empty">출력 매수를 1 이상으로 입력하세요</div>';
+    if (pages.length) {
+      paper.innerHTML = pages.map((page, i) => {
+        if (p.exact) return exactPageHtml(page, p, size, pageCls, pageStyle, i, pages.length);
+        return '<div class="' + pageCls + '" style="' + pageStyle + '">' +
+          '<span class="page-tag">' + (i + 1) + ' / ' + pages.length + '쪽</span>' +
+          page.map((r) => labelHtml(r, size, p)).join('') +
+        '</div>';
+      }).join('');
+    } else {
+      paper.innerHTML = '<div class="lv-empty">출력 매수를 1 이상으로 입력하세요</div>';
+    }
 
     const total = seq.length;
-    const count = total + '매' + (pages.length ? ' · ' + pages.length + '쪽' : '');
+    const count = total + '매' + (pages.length ? ' · ' + pages.length + '쪽' : '') +
+      (p.exact && pages.length && startIdx ? ' · ' + (startIdx + 1) + '번 칸부터' : '');
     const countEl = root.querySelector('#lvCount');
     if (countEl) countEl.textContent = count;
     const sizeEl = root.querySelector('#lvSizeHint');
@@ -673,6 +760,24 @@ export function createLabelPrinter(deps) {
       totalEl.innerHTML = '총 <b>' + total + '</b>매' +
         (cut ? ' <span class="lv-warn">(최대 ' + MAX_LABELS + '매까지만 미리보기)</span>' : '');
     }
+    const startInput = root.querySelector('#lvStartSlot');
+    if (startInput) {
+      startInput.max = String(perPage);
+      if (doc.activeElement !== startInput) startInput.value = String(startIdx + 1);
+    }
+    const startNote = root.querySelector('#lvStartNote');
+    if (startNote) {
+      if (p.exact && pages.length) {
+        const firstCount = pages[0].items.length;
+        let txt = startIdx
+          ? '<b>' + startIdx + '</b>칸 비움 · <b>' + (startIdx + 1) + '</b>번 칸부터 <b>' + (startIdx + firstCount) + '</b>번 칸까지 <b>' + firstCount + '</b>매'
+          : '<b>1</b>번 칸부터 <b>' + firstCount + '</b>매';
+        if (pages.length > 1) txt += ' · ' + (pages.length === 2 ? '2쪽' : '2~' + pages.length + '쪽') + '(1번 칸부터) <b>' + (total - firstCount) + '</b>매';
+        startNote.innerHTML = txt;
+      } else {
+        startNote.innerHTML = '';
+      }
+    }
     fitPaper();
   }
 
@@ -704,6 +809,16 @@ export function createLabelPrinter(deps) {
     if (sheetOpts) sheetOpts.hidden = !sheet || !!p.exact;
     const exactOpts = root.querySelector('#lvExactOpts');
     if (exactOpts) exactOpts.hidden = !p.exact;
+    const startOpts = root.querySelector('#lvStartOpts');
+    if (startOpts) startOpts.hidden = !p.exact;
+    if (p.exact) {
+      const startInput = root.querySelector('#lvStartSlot');
+      if (startInput) {
+        const cellCount = p.cols * p.rows;
+        startInput.max = String(cellCount);
+        if (doc.activeElement !== startInput) startInput.value = String(clampStartSlot(state.startSlot, cellCount));
+      }
+    }
     const off = p.exact ? offFor(p.id) : { x: 0, y: 0 };
     const offX = root.querySelector('#lvOffX');
     const offY = root.querySelector('#lvOffY');
@@ -862,6 +977,7 @@ export function createLabelPrinter(deps) {
     if (!list.length) { toast('출력할 상품이 없습니다', 'err'); return; }
     close();
     state = readSet();
+    state.startSlot = 1;
     readOffsets();
     if (!PRESETS.some((p) => p.id === state.preset)) state.preset = DEFAULT_SET.preset;
     /* 예전 버전(보정값을 규격 구분 없이 저장)에서 올라온 값은 exact 규격에만 그대로 이어받는다. */
