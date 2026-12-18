@@ -500,6 +500,30 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 .st-card.warn b { color: var(--warn); }
 .st-card.ok b { color: var(--ok); }
 
+/* 재고 필터 줄 (기종 / 색상 / 용량 / 재고 있음만) */
+.stock-filterbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  flex-wrap: wrap;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 9px 12px;
+  margin-bottom: 10px;
+}
+.sf-fields { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }
+.sf-field { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.sf-label { font-size: 12.5px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+.sf-select { height: 34px; font-size: 13px; min-width: 96px; max-width: 190px; padding-left: 9px; }
+#stockFilterColor.sf-select { min-width: 128px; }
+#stockFilterCapacity.sf-select { min-width: 104px; }
+.sf-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--ink-2); cursor: pointer; white-space: nowrap; padding: 0 2px; min-height: 34px; }
+.sf-check input { width: 16px; height: 16px; accent-color: var(--ink); cursor: pointer; margin: 0; }
+.sf-meta { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.sf-count { font-size: 12.5px; color: var(--muted); font-family: var(--mono); white-space: nowrap; }
+
 .table-wrap { overflow: auto; }
 .table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .table th {
@@ -747,6 +771,13 @@ input[type="range"] { width: 150px; accent-color: var(--ink); }
   .toolbar-left, .toolbar-right { width: 100%; }
   .toolbar-right { justify-content: flex-end; }
   .btn { height: 40px; }
+  /* 재고 필터: 좁은 화면에서는 라벨을 위에 두고 2열로 접는다(가로 넘침·잘림 없게) */
+  .stock-filterbar { padding: 10px; gap: 8px; }
+  .sf-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; width: 100%; }
+  .sf-field { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
+  .sf-select, #stockFilterColor.sf-select, #stockFilterCapacity.sf-select { width: 100%; max-width: none; min-width: 0; height: 40px; font-size: 14px; }
+  .sf-check { min-height: 40px; align-self: end; padding: 0 2px; }
+  .sf-meta { width: 100%; justify-content: space-between; }
   .item-sub { display: none; }
   .ticket-head { padding: 14px 14px 12px; }
   .group-row { grid-template-columns: 1fr; }

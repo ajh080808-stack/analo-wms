@@ -137,7 +137,8 @@ analo(ANALO)의 바코드 입출고 및 오배송 방지 검수 시스템. 로�
   - 대상은 `store_id` 가 `NAVER`/`CAFE24` 로 시작하는 `송장 대기` 주문만입니다(에이블리 수동 주문은 기존 `포장 대기로 넘기기` 사용).
   - 규칙·검증은 `assets/lib/dispatch.js` 와 `test/dispatch-test.mjs`, 서버 쪽은 `analo-sync` README 2-3장.
 - **입고**: 상품 스캔 시 수량만큼 재고 증가, 수량 지정 일괄 입고.
-- **재고**: 검색·정렬, `+ 상품 추가`, `라벨 출력 ▾`(선택/전체), `엑셀 작업 ▾`(재고표 내보내기, 재고 일괄 반영, 전체 데이터 백업), `더보기 ▾`(백업 복원, 고칠 곳 보기). 기본 정렬은 `기종 색상 용량 순`(기종 5S→6→6S→SE→7→8→XS→기타 → 색상 스페이스 그레이→실버→로즈 골드→골드→기타 → 용량 숫자 오름차순)이고, 상품명은 `기종 색상 용량` 순서(예: `아이폰 6S 스페이스 그레이 64GB`)로 보여 줍니다. 규칙은 `assets/lib/stockname.js` 의 `formatProductName`·`compareStockOrder` 에 있습니다. 표의 `송장 별칭` 열은 로젠 송장·주문서에서 들어온 물품명 별칭 수이며 `미연결`은 앰버로 표시합니다.
+- **재고**: 검색·정렬, **기종·색상·용량 필터**, `+ 상품 추가`, `라벨 출력 ▾`(선택/전체), `엑셀 작업 ▾`(재고표 내보내기, 재고 일괄 반영, 전체 데이터 백업), `더보기 ▾`(백업 복원, 고칠 곳 보기). 기본 정렬은 `기종 색상 용량 순`(기종 5S→6→6S→SE→7→8→XS→기타 → 색상 스페이스 그레이→실버→로즈 골드→골드→기타 → 용량 숫자 오름차순)이고, 상품명은 `기종 색상 용량` 순서(예: `아이폰 6S 스페이스 그레이 64GB`)로 보여 줍니다. 규칙은 `assets/lib/stockname.js` 의 `formatProductName`·`compareStockOrder` 에 있습니다. 표의 `송장 별칭` 열은 로젠 송장·주문서에서 들어온 물품명 별칭 수이며 `미연결`은 앰버로 표시합니다.
+  - **기종·색상·용량 필터**: 통계 카드 아래 필터 줄의 `기종`·`색상`·`용량` 드롭다운과 `재고 있음만` 체크박스. 고른 기종에 실제로 있는 색상·용량만 옵션에 남고, 기종을 바꿀 때 그 기종에 없는 색상·용량은 자동으로 `전체`로 돌아갑니다. 기종·색상·용량·재고 있음만·검색어(이름·SKU·별칭)는 모두 함께(AND) 걸리며, `N개 표시 / 전체 M개` 와 `초기화`(필터와 검색어를 모두 해제) 버튼이 붙습니다. 값은 SKU(`IP-6S-64-SV` → `6S`·`64GB`·`SV`)를 먼저 읽고, SKU 가 규칙 밖이면 상품명에서 읽습니다(둘 다 못 읽으면 `기타`). 헬퍼는 `stockname.js` 의 `stockFilterParts`·`stockFilterOptions`·`pruneStockFilter`·`filterStockProducts`, 테스트는 `test/stock-filter-test.mjs`. 모바일(520px 이하)에서는 라벨이 위에 오는 2열 그리드로 접힙니다. `라벨 출력 → 전체 상품 출력` 은 필터·검색으로 지금 화면에 보이는 상품만 엽니다(재고표 엑셀 내보내기는 기존처럼 전체 85개).
 - **입출고 내역**: 입출고 로그 조회, 기간과 구분 필터, 엑셀 다운로드.
 - **설정**: 스캔과 소리, 내 계정, (관리자) 운영 관리. 모바일 하단 탭은 출고 검수·자동 발주·입고·재고·내역 5개이고, 계정/설정/로그아웃은 `메뉴` 안에 있습니다.
 
@@ -196,6 +197,7 @@ node test/dispatch-test.mjs              # 송장 등록 및 발송처리(대상
 node test/manual-complete-test.mjs       # 수동 출고 완료
 node test/stock-excel-test.mjs           # 재고 엑셀 반영
 node test/stock-order-test.mjs           # 재고 정렬 순서·이름 형식·엑셀 순서
+node test/stock-filter-test.mjs          # 재고 기종·색상·용량 필터(운영 85개 전수·연동·AND·모바일 배선)
 node test/label-880-test.mjs             # 아이라벨 880 도면 좌표·280칸·QR/글자 자동 크기 규칙
 node test/parse-test.mjs '경로/출력완료 (N)건.xlsx'   # 명세 파서(엑셀 파일 필요)
 ```
@@ -219,7 +221,7 @@ assets/lib/logenexcel.js   로젠 일괄등록 엑셀(송장 대기 주문만, 1
 assets/lib/ably.js         에이블리 주문서 붙여넣기 파서와 재고 상품(SKU) 매칭
 assets/lib/bot.js          자동 발주·취소 패널 요약·오늘 건수·PC 알림 문구 규칙
 assets/lib/dispatch.js     송장 등록 및 발송처리 규칙(대상 판정·송장번호 정리·서버 호출·오류 문구)
-assets/lib/stockname.js    상품명 표시 형식(기종 색상 용량)과 재고 정렬(기종→색상→용량)
+assets/lib/stockname.js    상품명 표시 형식(기종 색상 용량), 재고 정렬(기종→색상→용량), 기종·색상·용량 필터 헬퍼
 assets/vendor/             xlsx, supabase-js, html5-qrcode, jsbarcode, qrcode-generator
 supabase/schema.sql        Supabase 스키마와 함수
 supabase/migrations/002_auth_rbac.sql   로그인·권한·RLS 마이그레이션

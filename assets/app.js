@@ -10,7 +10,10 @@ import { dayCloseInfo, closeDay as markDayClosed, openDay as markDayOpen } from 
 import {
   buildStockWorkbook, parseStockWorkbook, buildApplyItems
 } from './lib/stockexcel.js?v=20261217l';
-import { formatProductName, compareStockOrder } from './lib/stockname.js?v=20261217l';
+import {
+  formatProductName, compareStockOrder,
+  stockFilterOptions, pruneStockFilter, filterStockProducts, isStockFilterActive
+} from './lib/stockname.js?v=20261218d';
 import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217l';
 import {
   canDispatch, dispatchChannelLabel, dispatchPlatform, isValidTracking, normalizeTrackingInput
@@ -175,6 +178,8 @@ const ST = {
   batch: '',
   stockSearch: '',
   stockSort: 'stockOrder',
+  /* 재고 필터: 기종(model) / 색상(color 코드) / 용량(capacity) / 재고 있음만. '' = 전체 */
+  stockFilter: { model: '', color: '', capacity: '', inStock: false },
   stockRows: [],
   picked: new Set(),
   expandedSku: null,
@@ -2951,11 +2956,51 @@ async function bulkReceive() {
 
 /* ---------------- 재고 ---------------- */
 
+/* 재고 필터 드롭다운 채우기. '전체 …' 를 맨 앞에 두고, 목록이 그대로면 다시 그리지 않는다 */
+function fillStockFilterSelect(sel, options, placeholder, value) {
+  if (!sel) return;
+  const html = '<option value="">' + esc(placeholder) + '</option>' +
+    (options || []).map((o) => '<option value="' + esc(o.value) + '">' + esc(o.label) + '</option>').join('');
+  if (sel.innerHTML !== html) sel.innerHTML = html;
+  sel.value = value || '';
+  if (sel.value !== (value || '')) sel.value = '';
+}
+
+/* 필터 줄(기종/색상/용량/재고 있음만)과 표시 개수·초기화 버튼을 지금 상태에 맞춘다. */
+function syncStockFilterUi(shownCount) {
+  const f = ST.stockFilter;
+  const opts = stockFilterOptions(ST.products, f);
+  fillStockFilterSelect($('#stockFilterModel'), opts.models, '전체 기종', f.model);
+  fillStockFilterSelect($('#stockFilterColor'), opts.colors, '전체 색상', f.color);
+  fillStockFilterSelect($('#stockFilterCapacity'), opts.capacities, '전체 용량', f.capacity);
+  const chk = $('#stockFilterInStock');
+  if (chk) chk.checked = !!f.inStock;
+  const total = ST.products.length;
+  const active = isStockFilterActive(f) || !!norm(ST.stockSearch);
+  const cnt = $('#stockFilterCount');
+  if (cnt) cnt.textContent = active ? (shownCount + '개 표시 / 전체 ' + total + '개') : ('전체 ' + total + '개');
+  const reset = $('#btnStockFilterReset');
+  if (reset) reset.disabled = !active;
+}
+
+/* 재고 필터 초기화: 기종·색상·용량·재고 있음만과 검색어를 모두 지운다. */
+function resetStockFilters() {
+  ST.stockFilter = { model: '', color: '', capacity: '', inStock: false };
+  ST.stockSearch = '';
+  const search = $('#stockSearch');
+  if (search) search.value = '';
+  renderStock();
+}
+
 function renderStock() {
   const table = $('#stockTable');
   if (!table) return;
+  /* 고른 기종에 없는 색상·용량 등이 남아 있으면 '전체'로 되돌린다(상품 목록이 바뀐 뒤에도 안전) */
+  ST.stockFilter = pruneStockFilter(ST.products, ST.stockFilter);
+  const f = ST.stockFilter;
   const q = norm(ST.stockSearch);
-  let rows = ST.products.filter((p) => {
+  const base = filterStockProducts(ST.products, f);
+  let rows = base.filter((p) => {
     if (!q) return true;
     if (norm(p.sku).indexOf(q) !== -1 || norm(p.name).indexOf(q) !== -1 || norm(formatProductName(p)).indexOf(q) !== -1) return true;
     return aliasesOf(p.sku).some((a) => norm(a.alias_name).indexOf(q) !== -1);
@@ -2977,9 +3022,13 @@ function renderStock() {
       '<div class="st-card warn"><b>' + zero + '</b><span>재고 0 이하 SKU</span></div>' +
       '<div class="st-card"><b>' + aliasCount + '</b><span>송장 별칭</span></div>';
   }
+  syncStockFilterUi(rows.length);
 
   if (!rows.length) {
-    table.innerHTML = '<tbody><tr><td><div class="empty-line">' + (ST.products.length ? '검색 결과가 없습니다' : '상품이 없습니다. 상품 추가로 SKU를 등록하세요') + '</div></td></tr></tbody>';
+    const msg = ST.products.length
+      ? (isStockFilterActive(f) ? '선택한 조건에 맞는 상품이 없습니다' : '검색 결과가 없습니다')
+      : '상품이 없습니다. 상품 추가로 SKU를 등록하세요';
+    table.innerHTML = '<tbody><tr><td><div class="empty-line">' + msg + '</div></td></tr></tbody>';
     ST.stockRows = rows;
     syncPickUi();
     return;
@@ -3953,11 +4002,19 @@ function bindGlobal() {
 
   $('#stockSearch').addEventListener('input', debounce((e) => { ST.stockSearch = e.target.value; renderStock(); }, 120));
   $('#stockSort').addEventListener('change', (e) => { ST.stockSort = e.target.value; renderStock(); });
+  /* 기종을 바꾸면 그 기종에 없는 색상·용량은 renderStock 안 pruneStockFilter 가 '전체'로 되돌린다 */
+  $('#stockFilterModel').addEventListener('change', (e) => { ST.stockFilter.model = e.target.value; renderStock(); });
+  $('#stockFilterColor').addEventListener('change', (e) => { ST.stockFilter.color = e.target.value; renderStock(); });
+  $('#stockFilterCapacity').addEventListener('change', (e) => { ST.stockFilter.capacity = e.target.value; renderStock(); });
+  $('#stockFilterInStock').addEventListener('change', (e) => { ST.stockFilter.inStock = e.target.checked; renderStock(); });
+  $('#btnStockFilterReset').addEventListener('click', resetStockFilters);
   $('#btnProductNew').addEventListener('click', () => openProductModal(null));
   $('#btnLabelAll').addEventListener('click', () => {
     if (!requirePerm('can_print_label')) return;
-    if (!ST.products.length) { toast('출력할 상품이 없습니다', 'err'); return; }
-    labelPrinter.open(ST.products.slice());
+    /* 지금 화면에 보이는 목록(필터·검색 적용 후) 그대로 라벨을 연다 */
+    const list = (ST.stockRows || []).slice();
+    if (!list.length) { toast('출력할 상품이 없습니다', 'err'); return; }
+    labelPrinter.open(list);
   });
   $('#btnLabelSelected').addEventListener('click', () => {
     if (!requirePerm('can_print_label')) return;
@@ -4060,6 +4117,7 @@ function bindGlobal() {
   $('#btnStockUnlinked').addEventListener('click', () => {
     const list = ST.products.filter((p) => (p.stock || 0) <= 0 || aliasesOf(p.sku).length === 0);
     ST.stockSearch = '';
+    ST.stockFilter = { model: '', color: '', capacity: '', inStock: false };
     ST.stockSort = 'stock';
     const search = $('#stockSearch');
     if (search) search.value = '';

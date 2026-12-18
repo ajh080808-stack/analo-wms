@@ -208,3 +208,167 @@ export function compareStockOrder(a, b) {
 export function sortStockItems(products) {
   return (products || []).slice().sort(compareStockOrder);
 }
+
+/* ---------------- 재고 필터: 기종 / 색상 / 용량 ----------------
+   재고 화면 위쪽에서 기종·색상·용량을 골라 좁혀 본다.
+   상품마다 SKU 를 먼저 읽고(IP-6S-64-SV → 6S / 64GB / SV), 규칙 밖 SKU 이거나
+   값이 비면 상품명에서 읽는다. 어느 쪽으로도 읽지 못한 상품은 버리지 않고
+   '_ETC'(기타) 칸으로 모아 필터에서 빠지지 않게 한다. */
+
+export const FILTER_ETC = '_ETC';
+
+/* 색상 정렬에 쓰는 전체 순서. 기종별 예외(colorOrderFor) 뒤에 이어 붙인다. */
+const ALL_COLOR_ORDER = ['SG', 'SV', 'RG', 'GD', 'JB', 'MB', 'RD', 'BK', 'WH', 'BL', 'GR', 'PP', 'PK', 'YL', 'GY', 'MN', 'SL'];
+
+function normalizeModelCode(v) {
+  return String(v == null ? '' : v).toUpperCase().replace(/\s+/g, '');
+}
+
+/* 기종 코드 → 드롭다운에 보여 줄 이름 (5S → 아이폰 5S, 12MINI → 아이폰 12 MINI) */
+export function modelLabelOf(model) {
+  const m = normalizeModelCode(model);
+  if (!m) return '';
+  if (m === FILTER_ETC) return '기타';
+  /* 5S·6S 같은 한 글자 접미사는 붙여 쓰고, 12MINI·8PLUS 처럼 두 글자 이상만 띄어 쓴다. */
+  return '아이폰 ' + m.replace(/^(\d+)([A-Z]{2,}.*)$/, '$1 $2');
+}
+
+/* 상품 한 줄 → 필터에 쓸 기종/색상/용량. SKU 우선, 빈 값은 상품명에서 읽는다. */
+export function stockFilterParts(product) {
+  const p = product || {};
+  const sku = parseSkuParts(p.sku);
+  const name = p.name || '';
+  const modelRaw = (sku && sku.model) || detectModel(name) || '';
+  const capacity = (sku && sku.capacity) || detectStorage(name) || '';
+  const colorCode = (sku && sku.color) || detectColorCode(name) || '';
+  const capMatch = String(capacity).match(/\d+/);
+  return {
+    model: normalizeModelCode(modelRaw),
+    modelLabel: modelLabelOf(modelRaw),
+    colorCode: colorCode,
+    colorLabel: COLOR_LABELS[colorCode] || '',
+    capacity: capacity,
+    capacityNum: capMatch ? Number(capMatch[0]) : null
+  };
+}
+
+function isEtc(v) { return v === FILTER_ETC; }
+
+function compareModelKeys(a, b) {
+  if (isEtc(a) || isEtc(b)) return isEtc(a) && isEtc(b) ? 0 : (isEtc(a) ? 1 : -1);
+  const ia = MODEL_ORDER.indexOf(a);
+  const ib = MODEL_ORDER.indexOf(b);
+  const ra = ia === -1 ? MODEL_ORDER.length : ia;
+  const rb = ib === -1 ? MODEL_ORDER.length : ib;
+  if (ra !== rb) return ra - rb;
+  return String(a).localeCompare(String(b), 'ko', { numeric: true });
+}
+
+function colorRank(code, model) {
+  const order = model && !isEtc(model) ? colorOrderFor(model) : COLOR_ORDER;
+  const i = order.indexOf(code);
+  if (i !== -1) return i;
+  const j = ALL_COLOR_ORDER.indexOf(code);
+  return order.length + (j === -1 ? ALL_COLOR_ORDER.length + 1 : j);
+}
+
+function compareColorKeys(a, b, model) {
+  if (isEtc(a) || isEtc(b)) return isEtc(a) && isEtc(b) ? 0 : (isEtc(a) ? 1 : -1);
+  const ra = colorRank(a, model);
+  const rb = colorRank(b, model);
+  if (ra !== rb) return ra - rb;
+  return String(COLOR_LABELS[a] || a).localeCompare(String(COLOR_LABELS[b] || b), 'ko');
+}
+
+function compareCapacityKeys(a, b) {
+  if (isEtc(a) || isEtc(b)) return isEtc(a) && isEtc(b) ? 0 : (isEtc(a) ? 1 : -1);
+  const na = parseInt(a, 10);
+  const nb = parseInt(b, 10);
+  const aNum = !isNaN(na);
+  const bNum = !isNaN(nb);
+  if (aNum && bNum && na !== nb) return na - nb;
+  if (aNum !== bNum) return aNum ? -1 : 1;
+  return String(a).localeCompare(String(b), 'ko', { numeric: true });
+}
+
+function pushUnique(list, value) {
+  if (list.indexOf(value) === -1) list.push(value);
+}
+
+/* 지금 고른 조건에서 고를 수 있는 기종·색상·용량 목록.
+   기종을 고르면 그 기종에 있는 색상·용량만, 색상까지 고르면 그 색상에 있는 용량만 남는다.
+   목록에 없는 선택값은 '전체'로 본다(연동 중 잠깐 어긋나도 빈 목록이 되지 않게). */
+export function stockFilterOptions(products, filter) {
+  const f = filter || {};
+  const parts = (products || []).map((p) => stockFilterParts(p));
+
+  const modelKeys = [];
+  parts.forEach((x) => pushUnique(modelKeys, x.model || FILTER_ETC));
+  modelKeys.sort(compareModelKeys);
+  const model = modelKeys.indexOf(f.model) !== -1 ? f.model : '';
+  const modelPool = model ? parts.filter((x) => (x.model || FILTER_ETC) === model) : parts;
+
+  const colorKeys = [];
+  modelPool.forEach((x) => pushUnique(colorKeys, x.colorCode || FILTER_ETC));
+  colorKeys.sort((a, b) => compareColorKeys(a, b, model));
+  const color = colorKeys.indexOf(f.color) !== -1 ? f.color : '';
+  const colorPool = color ? modelPool.filter((x) => (x.colorCode || FILTER_ETC) === color) : modelPool;
+
+  const capKeys = [];
+  colorPool.forEach((x) => pushUnique(capKeys, x.capacity || FILTER_ETC));
+  capKeys.sort(compareCapacityKeys);
+
+  return {
+    models: modelKeys.map((v) => ({ value: v, label: modelLabelOf(v) })),
+    colors: colorKeys.map((v) => ({ value: v, label: isEtc(v) ? '기타' : (COLOR_LABELS[v] || v) })),
+    capacities: capKeys.map((v) => ({ value: v, label: isEtc(v) ? '기타' : v }))
+  };
+}
+
+/* 상품이 바뀌었을 때 지금 고른 값 중 그 목록에 없는 것을 '전체'('')로 되돌린다. */
+export function pruneStockFilter(products, filter) {
+  const f = filter || {};
+  const next = {
+    model: f.model || '',
+    color: f.color || '',
+    capacity: f.capacity || '',
+    inStock: !!f.inStock
+  };
+  if (next.model) {
+    const models = stockFilterOptions(products, { model: next.model }).models;
+    if (!models.some((o) => o.value === next.model)) next.model = '';
+  }
+  if (next.color) {
+    const colors = stockFilterOptions(products, { model: next.model }).colors;
+    if (!colors.some((o) => o.value === next.color)) next.color = '';
+  }
+  if (next.capacity) {
+    const caps = stockFilterOptions(products, { model: next.model, color: next.color }).capacities;
+    if (!caps.some((o) => o.value === next.capacity)) next.capacity = '';
+  }
+  return next;
+}
+
+export function isStockFilterActive(filter) {
+  const f = filter || {};
+  return !!(f.model || f.color || f.capacity || f.inStock);
+}
+
+/* 기종·색상·용량·재고 있음 조건을 모두 만족(AND)하는 상품만 돌려준다.
+   원본 배열은 바꾸지 않는다. 검색어는 화면(app.js)에서 별칭까지 보고 거른다. */
+export function filterStockProducts(products, filter) {
+  const f = filter || {};
+  const model = f.model || '';
+  const color = f.color || '';
+  const capacity = f.capacity || '';
+  const inStock = !!f.inStock;
+  return (products || []).filter((p) => {
+    if (inStock && !((p && p.stock) > 0)) return false;
+    if (!model && !color && !capacity) return true;
+    const parts = stockFilterParts(p);
+    if (model && (parts.model || FILTER_ETC) !== model) return false;
+    if (color && (parts.colorCode || FILTER_ETC) !== color) return false;
+    if (capacity && (parts.capacity || FILTER_ETC) !== capacity) return false;
+    return true;
+  });
+}

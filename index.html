@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261218c" />
+<link rel="stylesheet" href="assets/styles.css?v=20261218d" />
 </head>
 <body class="auth-locked">
 
@@ -299,6 +299,37 @@
 
   <section class="view" id="view-stock" hidden aria-label="재고">
     <div class="stat-strip" id="stockStats"></div>
+    <!-- 기종 / 색상 / 용량 필터: 기종을 고르면 그 기종에 있는 색상·용량만 이어서 좁혀진다 -->
+    <div class="stock-filterbar" id="stockFilterBar" aria-label="재고 기종·색상·용량 필터">
+      <div class="sf-fields">
+        <label class="sf-field">
+          <span class="sf-label">기종</span>
+          <select id="stockFilterModel" class="select sf-select" aria-label="기종 선택">
+            <option value="">전체 기종</option>
+          </select>
+        </label>
+        <label class="sf-field">
+          <span class="sf-label">색상</span>
+          <select id="stockFilterColor" class="select sf-select" aria-label="색상 선택">
+            <option value="">전체 색상</option>
+          </select>
+        </label>
+        <label class="sf-field">
+          <span class="sf-label">용량</span>
+          <select id="stockFilterCapacity" class="select sf-select" aria-label="용량 선택">
+            <option value="">전체 용량</option>
+          </select>
+        </label>
+        <label class="sf-check">
+          <input type="checkbox" id="stockFilterInStock" />
+          <span>재고 있음만</span>
+        </label>
+      </div>
+      <div class="sf-meta">
+        <span class="sf-count" id="stockFilterCount" aria-live="polite"></span>
+        <button class="btn ghost small" id="btnStockFilterReset" type="button" title="기종·색상·용량·재고 있음·검색을 모두 해제합니다" disabled>초기화</button>
+      </div>
+    </div>
     <div class="toolbar wrap stock-toolbar">
       <div class="toolbar-left">
         <div class="search">
@@ -318,7 +349,7 @@
           <button class="btn" id="btnLabelMenu" data-perm="can_print_label" type="button" aria-haspopup="menu" aria-expanded="false">라벨 출력 ▾</button>
           <div class="menu" id="menuLabel" role="menu" hidden>
             <button class="menu-item" id="btnLabelSelected" type="button" role="menuitem" disabled>선택 상품 출력<span>목록에서 체크한 상품만</span></button>
-            <button class="menu-item" id="btnLabelAll" type="button" role="menuitem">전체 상품 출력<span>지금 보이는 검색 결과 전체</span></button>
+            <button class="menu-item" id="btnLabelAll" type="button" role="menuitem">전체 상품 출력<span>지금 화면에 보이는 상품 전체 (필터·검색 반영)</span></button>
           </div>
         </div>
         <div class="menu-wrap">
@@ -502,6 +533,6 @@
 <script src="assets/vendor/html5-qrcode.min.js"></script>
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/qrcode.min.js"></script>
-<script type="module" src="assets/app.js?v=20261218c"></script>
+<script type="module" src="assets/app.js?v=20261218d"></script>
 </body>
 </html>
