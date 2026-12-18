@@ -1,12 +1,14 @@
-/* 톡톡 AI — 화면(app.js)과 테스트가 같이 쓰는 순수 함수 + 서버 호출
+/* 답변 보조 — 즉시 체험(고객 질문 → AI 추천 답변 → 복사) 전용
 
-   서버는 analo-sync(기본 https://sync.analo.kr)의 /wms/talktalk/*. 호출에는 Supabase 로그인 JWT를
-   Bearer 로 붙인다(발송처리 /wms/dispatch 와 같은 방식).
+   서버는 analo-sync(기본 https://sync.analo.kr)의 /wms/talktalk/simulate 하나만 부른다.
+   호출에는 Supabase 로그인 JWT를 Bearer 로 붙인다(발송처리 /wms/dispatch 와 같은 방식).
+
+   2026-12-18 대표님 지시로 네이버 톡톡 연결(웹훅·문의 목록·알림·바로 보내기)은 전부 끊었다.
+   이 파일에는 저장·발송·알림을 부르는 함수가 없다.
 
    이 파일이 정하는 것
-   - 초안을 화면에 어떻게 표시할지(수정본 우선, 배지·경고·근거)
-   - [바로 보내기]를 열어도 되는 조건(챗봇 토큰 + 위험 차단 아님)
-   - 새 문의 알림(확인 전까지 안 사라짐) 계산
+   - 초안을 화면에 어떻게 표시할지(배지·경고·근거 규정)
+   - 즉시 체험 요청 본문과 서버 오류 문구
 
    재고·금액은 이 경로에서 절대 바뀌지 않는다. 서버도 읽기만 한다. */
 
@@ -55,7 +57,7 @@ export function riskLabel(flag) {
   return TALKTALK_RISK_LABEL[flag] || flag;
 }
 
-/* 초안에 실제로 보여 줄/보낼 문장: 사람이 고친 문장이 있으면 그것. */
+/* 초안에 실제로 보여 줄 문장: 사람이 고친 문장이 있으면 그것. */
 export function draftText(draft) {
   if (!draft) return '';
   const edited = String(draft.edited_text || '').trim();
@@ -81,16 +83,6 @@ export function draftBadge(draft) {
   return { level: 'ok', label: '아날로 말투 통과', detail: '' };
 }
 
-export function canSend(draft, sendReady) {
-  if (!draft || !(draft.draft_id || draft.thread_id)) return { ok: false, reason: '보낼 초안이 없습니다' };
-  const badge = draftBadge(draft);
-  if (badge.level === 'blocked') return { ok: false, reason: badge.detail || '위험 표현이 있어 전송이 잠겼습니다' };
-  if (badge.level === 'failed') return { ok: false, reason: 'AI 초안이 없습니다. 직접 작성해 주세요' };
-  if (!draftText(draft).trim()) return { ok: false, reason: '보낼 문장이 비어 있습니다' };
-  if (!sendReady) return { ok: false, reason: '챗봇 보내기 토큰이 아직 없습니다. 복사해서 붙여넣어 주세요' };
-  return { ok: true, reason: '' };
-}
-
 /* 출고 상태 칩: 서버가 계산한 값만 표시한다. */
 export function shippingChip(shipping) {
   if (!shipping || !shipping.state) return { text: '출고 상태 확인 중', tone: 'dim' };
@@ -106,87 +98,8 @@ export function shippingChip(shipping) {
   return { text: hit.text, tone: hit.tone, detail: shipping.detail || '' };
 }
 
-export function relativeAge(iso, now) {
-  if (!iso) return '';
-  const t = new Date(iso).getTime();
-  if (Number.isNaN(t)) return '';
-  const diff = Math.max(0, Math.round((((now || new Date()).getTime()) - t) / 60000));
-  if (diff < 1) return '방금';
-  if (diff < 60) return diff + '분 전';
-  const h = Math.floor(diff / 60);
-  if (h < 24) return h + '시간 전';
-  return Math.floor(h / 24) + '일 전';
-}
-
-export function threadRowLabel(thread, now) {
-  const name = String((thread && thread.display_name) || '').trim();
-  const unread = thread && thread.ack_status === 'UNREAD' && !thread.is_sample;
-  const draft = thread && thread.draft_id
-    ? { draft_id: thread.draft_id, draft_text: thread.draft_text, edited_text: thread.edited_text,
-        tone_warning: thread.tone_warning, risk_flags: thread.risk_flags, tone_passed: thread.draft_status === 'draft' && !thread.tone_warning }
-    : null;
-  return {
-    name: name || '이름 없음',
-    sample: Boolean(thread && thread.is_sample),
-    unread,
-    locked: Boolean(thread && thread.ai_locked),
-    age: relativeAge(thread && (thread.last_message_at || thread.draft_at), now),
-    intent: intentLabel(thread && thread.intent),
-    draftStatus: (thread && thread.draft_status) || '',
-    badge: draft ? draftBadge(draft) : { level: 'none', label: '초안 없음' },
-    preview: String((thread && (thread.edited_text || thread.draft_text)) || '').slice(0, 60)
-  };
-}
-
-export function countUnread(threads) {
-  return (threads || []).filter((t) => t && t.ack_status === 'UNREAD' && !t.is_sample).length;
-}
-
-export function filterThreads(threads, status) {
-  const rows = (threads || []).slice();
-  const s = String(status || '').toUpperCase();
-  if (s === 'UNREAD') return rows.filter((t) => t.ack_status === 'UNREAD' && !t.is_sample);
-  if (s === 'SAMPLE') return rows.filter((t) => t.is_sample);
-  if (s === 'REAL') return rows.filter((t) => !t.is_sample);
-  return rows;
-}
-
-/* 새 문의가 들어왔을 때 알림을 울릴지: 샘플·과거 대화는 절대 울리지 않는다. */
-export function shouldAlert(thread, seen) {
-  if (!thread || thread.is_sample) return false;
-  if (thread.ack_status !== 'UNREAD') return false;
-  return !(seen && seen.has(String(thread.thread_id)));
-}
-
-export function alertSummary(threads) {
-  const rows = (threads || []).filter((t) => t && t.ack_status === 'UNREAD' && !t.is_sample);
-  if (!rows.length) return { count: 0, title: '', sub: '', rows: [] };
-  return {
-    count: rows.length,
-    title: '💬 새 톡톡 문의 ' + rows.length + '건',
-    sub: '확인하거나 답변을 보내기 전까지 이 알림은 사라지지 않습니다',
-    rows
-  };
-}
-
 export function simulateBody(question, orderNo) {
   return { question: String(question || '').trim(), order_no: String(orderNo || '').trim(), is_first: true };
-}
-
-export function actionBody(action, text) {
-  return { action: action, text: String(text || '') };
-}
-
-export function actionMessage(body) {
-  if (!body) return '처리하지 못했습니다';
-  if (body.message) return body.message;
-  const map = {
-    copied: '복사했습니다. 파트너센터에 붙여넣어 보내세요',
-    sent: '톡톡으로 보냈습니다',
-    discarded: '초안을 버렸습니다',
-    regenerated: '초안을 다시 만들었습니다'
-  };
-  return map[body.status] || '처리했습니다';
 }
 
 function base(syncUrl) {
@@ -221,44 +134,14 @@ async function call(opts, path, init) {
 
 export function errorText(status) {
   if (status === 401) return '로그인이 만료되었습니다. 다시 로그인한 뒤 시도해 주세요';
-  if (status === 403) return '톡톡 응대 권한이 없습니다. 관리자에게 요청하세요';
+  if (status === 403) return '답변 보조 권한이 없습니다. 관리자에게 요청하세요';
   if (status === 409) return '지금 상태로는 할 수 없습니다. 새로고침 후 다시 시도해 주세요';
-  if (status === 503) return '서버에서 톡톡 AI 기능이 지금 꺼져 있습니다';
+  if (status === 503) return '서버에서 답변 보조 기능이 지금 꺼져 있습니다';
   if (status === 502) return 'AI 응답을 받지 못했습니다. 잠시 후 다시 시도해 주세요';
   if (status === 504 || status === 0) return '서버 응답이 없습니다. 잠시 후 다시 시도해 주세요';
   return status ? '실패했습니다 (HTTP ' + status + ')' : '실패했습니다';
 }
 
-export function fetchThreads(opts, status) {
-  const q = status ? '?status=' + encodeURIComponent(status) + '&limit=100' : '?limit=100';
-  return call(opts, '/wms/talktalk/threads' + q, { method: 'GET' });
-}
-
-export function fetchThread(opts, threadId) {
-  return call(opts, '/wms/talktalk/threads/' + encodeURIComponent(threadId), { method: 'GET' });
-}
-
-export function ackThread(opts, threadId) {
-  return call(opts, '/wms/talktalk/threads/' + encodeURIComponent(threadId) + '/ack', { method: 'POST', body: '{}' });
-}
-
-export function makeThreadDraft(opts, threadId) {
-  return call(opts, '/wms/talktalk/threads/' + encodeURIComponent(threadId) + '/draft', { method: 'POST', body: '{}' });
-}
-
 export function simulate(opts, question, orderNo) {
   return call(opts, '/wms/talktalk/simulate', { method: 'POST', body: JSON.stringify(simulateBody(question, orderNo)) });
-}
-
-export function draftAction(opts, draftId, action, text) {
-  return call(opts, '/wms/talktalk/drafts/' + encodeURIComponent(draftId) + '/action',
-    { method: 'POST', body: JSON.stringify(actionBody(action, text)) });
-}
-
-export function seedSamples(opts, count) {
-  return call(opts, '/wms/talktalk/seed-samples', { method: 'POST', body: JSON.stringify({ count: count || 6 }) });
-}
-
-export function fetchStatus(opts) {
-  return call(opts, '/wms/talktalk/status', { method: 'GET' });
 }
