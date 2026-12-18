@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>아이라벨 880 인쇄 검증</title>
+<link rel="stylesheet" href="../assets/styles.css" />
+<style>
+  body { background: #eef0f3; }
+  #stage { display: none; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script src="../assets/vendor/jsbarcode.min.js"></script>
+<script src="../assets/vendor/qrcode.min.js"></script>
+<script type="module">
+import { createLabelPrinter } from '../assets/lib/labels.js';
+
+/* 쿼리 없이 열면 기본 규격으로 열고, 스크립트가 화면에서 '아이라벨 880'을 고르는 흐름을 그대로 검증한다.
+   preset=ilabel-880 처럼 주면 그 규격으로 바로 연다(PDF 검증용). */
+const q = new URLSearchParams(location.search);
+const preset = q.get('preset') || '';
+const count = Math.max(1, Math.min(800, Number(q.get('n') || 12)));
+const flag = (k, d) => (q.has(k) ? q.get(k) !== '0' : d);
+
+localStorage.removeItem('analo.label.v1');
+localStorage.removeItem('analo.label.offset.v1');
+
+if (preset) {
+  localStorage.setItem('analo.label.v1', JSON.stringify({
+    format: q.get('format') === 'code128' ? 'code128' : 'qr',
+    preset,
+    margin: 10,
+    gap: 0,
+    showName: flag('name', false),
+    showSku: flag('sku', false),
+    cutline: flag('cut', false)
+  }));
+  const ox = Number(q.get('offx') || 0);
+  const oy = Number(q.get('offy') || 0);
+  if (ox || oy) localStorage.setItem('analo.label.offset.v1', JSON.stringify({ [preset]: { x: ox, y: oy } }));
+}
+
+const heads = ['IP-6S-32-SV', 'IP-XS-64-SG', 'IP-7-128-RG', 'IP-8-64-GD', 'IP-SE-64-SV', 'IP-6-16-SG', 'IP-11-128-BK', 'IP-13P-256-SV'];
+const names = ['아이폰 6S 스페이스 그레이 32GB', '아이폰 XS 실버 64GB', '아이폰 8 로즈 골드 128GB', '아이폰 11 골드 256GB'];
+const products = [];
+for (let i = 0; i < count; i++) {
+  const sku = heads[i % heads.length] + (i >= heads.length ? '-' + (Math.floor(i / heads.length) + 1) : '');
+  products.push({ sku, name: names[i % names.length], stock: 1 });
+}
+
+const printer = createLabelPrinter({ toast: () => {} });
+printer.open(products);
+
+const done = () => { window.__labelReady = true; };
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => setTimeout(done, 300));
+else setTimeout(done, 450);
+
+const measure = (el) => {
+  const r = el.getBoundingClientRect();
+  return { x: r.left, y: r.top, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+};
+
+window.__labelInfo = () => {
+  const pages = [...document.querySelectorAll('.label-page')];
+  const slots = [...document.querySelectorAll('.label-slot')];
+  const filled = slots.filter((s) => s.classList.contains('filled'));
+  let maxCenter = 0;
+  let worst = null;
+  const zoom = pages.length ? (getComputedStyle(document.querySelector('.lv-paper')).zoom || '1') : '1';
+  filled.forEach((slot, i) => {
+    const qr = slot.querySelector('.lbl-qr-box');
+    if (!qr) return;
+    const a = measure(slot);
+    const b = measure(qr);
+    const dx = b.cx - a.cx;
+    const dy = b.cy - a.cy;
+    const e = Math.max(Math.abs(dx), Math.abs(dy));
+    if (e > maxCenter) { maxCenter = e; worst = { i: i, dx: dx, dy: dy }; }
+  });
+  const page = pages[0];
+  return {
+    preset: document.querySelector('#lvPreset') ? document.querySelector('#lvPreset').value : null,
+    format: (document.querySelector('#lvFormat button.on') || {}).dataset ? document.querySelector('#lvFormat button.on').dataset.format : null,
+    showName: document.querySelector('#lvShowName') ? document.querySelector('#lvShowName').checked : null,
+    showSku: document.querySelector('#lvShowSku') ? document.querySelector('#lvShowSku').checked : null,
+    cutline: document.querySelector('#lvCutline') ? document.querySelector('#lvCutline').checked : null,
+    pages: pages.length,
+    slots: slots.length,
+    filled: filled.length,
+    empty: slots.length - filled.length,
+    pageCss: document.querySelector('#labelPageCss') ? document.querySelector('#labelPageCss').textContent : null,
+    hint: document.querySelector('#lvSizeHint') ? document.querySelector('#lvSizeHint').textContent : null,
+    spec: document.querySelector('#lvSpec') ? document.querySelector('#lvSpec').innerText : null,
+    offX: document.querySelector('#lvOffX') ? document.querySelector('#lvOffX').value : null,
+    offY: document.querySelector('#lvOffY') ? document.querySelector('#lvOffY').value : null,
+    zoom: zoom,
+    maxCenter: maxCenter,
+    worst: worst,
+    pageRect: page ? measure(page) : null,
+    slotRect: slots[0] ? measure(slots[0]) : null,
+    lastSlotRect: slots.length ? measure(slots[slots.length - 1]) : null,
+    tinyCount: document.querySelectorAll('.lbl-tiny').length,
+    tinyFonts: [...document.querySelectorAll('.lbl-tiny')].slice(0, 4).map((el) => ({ cls: el.className, size: getComputedStyle(el).fontSize, text: el.textContent }))
+  };
+};
+</script>
+</body>
+</html>

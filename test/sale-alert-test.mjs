@@ -160,8 +160,8 @@ const ITEMS = [
   const cssSrc = readFileSync(new URL('../assets/styles.css', import.meta.url), 'utf8');
 
   check(idxSrc.includes('id="saleAlert"') && idxSrc.includes('sale-alert'), 'index.html: #saleAlert 컨테이너');
-  check(idxSrc.includes('styles.css?v=20261218b') && idxSrc.includes('app.js?v=20261218b'),
-    'index.html: 캐시 버전 20261218b');
+  check(idxSrc.includes('styles.css?v=20261218c') && idxSrc.includes('app.js?v=20261218c'),
+    'index.html: 캐시 버전 20261218c');
   check(appSrc.includes("from './lib/salealert.js?v=20261217l'"), 'app.js: salealert.js import');
 
   check(appSrc.includes('requireInteraction: true'), 'app.js: PC 알림 requireInteraction:true');

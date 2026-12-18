@@ -776,6 +776,13 @@ body.label-open { overflow: hidden; }
 .lv-group:last-child { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
 .lv-label { font-size: 12px; font-weight: 700; color: var(--muted); letter-spacing: 0.02em; margin-bottom: 7px; }
 .lv-hint { margin-top: 7px; font-size: 11.5px; line-height: 1.55; color: var(--muted); }
+.lv-spec { margin-top: 9px; border: 1px solid var(--line); border-radius: var(--radius); background: #f7f9fb; padding: 9px 10px; }
+.lv-spec-title { font-size: 11px; font-weight: 700; color: var(--ink); margin-bottom: 6px; display: flex; flex-direction: column; gap: 2px; }
+.lv-spec-title span { font-weight: 500; color: var(--muted); }
+.lv-spec-list { margin: 0; display: grid; grid-template-columns: 1fr; gap: 3px; }
+.lv-spec-list > div { display: flex; gap: 8px; font-size: 11px; line-height: 1.45; }
+.lv-spec-list dt { flex: 0 0 46px; color: var(--muted); }
+.lv-spec-list dd { margin: 0; color: var(--ink-2); font-family: var(--mono); font-size: 10.5px; word-break: keep-all; }
 .lv-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .lv-select { width: 100%; }
 
@@ -812,20 +819,31 @@ body.label-open { overflow: hidden; }
 .label-page { position: relative; box-sizing: border-box; background: #fff; display: flex; flex-wrap: wrap; align-content: flex-start; box-shadow: 0 1px 4px rgba(15, 21, 27, 0.18); }
 .page-tag { position: absolute; top: -17px; left: 0; font-family: var(--mono); font-size: 11px; color: #5f6a75; }
 
-/* 규격이 정해진 시트(아이라벨 CL923 등). 셀 크기와 위치를 mm 단위로 그대로 찍고, 미리보기에서만 칸 선을 보여준다. */
-.label-page.exact { overflow: hidden; }
+/* 규격이 정해진 시트(아이라벨 CL923·880). 칸 위치를 도면 수치(mm)로 직접 계산해 절대 배치하고,
+   화면 미리보기에서는 빈 칸까지 전체 칼선 도면을 보여 준다. 인쇄에서는 '재단선'을 켰을 때만 칼선이 찍힌다. */
+.label-page.exact { display: block; overflow: hidden; }
+.label-slot { position: absolute; left: 0; top: 0; box-sizing: border-box; }
+.label-slot::after { content: ''; position: absolute; inset: 0; box-sizing: border-box; border-radius: var(--cell-r, 0mm); pointer-events: none; display: none; }
+@media screen {
+  .label-slot.empty { background: #fff; }
+  .label-slot::after { display: block; border: 0.2mm dashed #c5ced8; }
+}
 
 .label { box-sizing: border-box; background: #fff; border: 1px dashed #c2c9d1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.7mm; overflow: hidden; }
 .label.no-cut { border-color: transparent; }
 .label.wide { flex-direction: row; align-items: center; justify-content: flex-start; gap: 1.6mm; }
 
-.label.exact { padding: 0; gap: 0.3mm; }
-.label.exact-qr { display: block; position: relative; }
-.label.exact-qr .lbl-qr-box { position: absolute; inset: 0; margin: auto; }
-.label.exact-code { position: relative; }
-.lbl-tiny { max-width: 100%; font-size: 2.2pt; line-height: 1.3; font-weight: 700; color: #000; text-align: center; white-space: nowrap; }
-.label.exact-qr .lbl-tiny { position: absolute; left: 0; right: 0; bottom: 0.15mm; }
-@media screen { .label-page.exact .label { border: 0; outline: 0.2mm dashed #dde2e8; outline-offset: -0.1mm; } }
+/* exact 라벨: 칸 안에 절대 배치한 QR 상자·글자 블록을 transform:translate 로 정중앙에 앉힌다.
+   (left/top + flex 정렬은 Chromium 인쇄에서 정수 px 로 반올림되어 칸 중심이 최대 0.13mm 밀린다.)
+   위치 보정은 내용에만 걸이고 칼선 도면은 규격 위치 그대로 둔다. */
+.label.exact { padding: 0; gap: 0; border: 0 !important; display: block; position: relative; width: 100%; height: 100%; overflow: hidden; }
+.label.exact .lbl-qr-box, .label.exact .lbl-code, .label.exact .lbl-texts { position: absolute; left: 0; top: 0; }
+.label.exact .lbl-qr-box, .label.exact .lbl-code { flex: 0 0 auto; }
+.lbl-texts { width: 100%; display: flex; flex-direction: column; align-items: center; }
+.lbl-tiny { max-width: 100%; font-size: 4pt; line-height: 1.12; font-weight: 700; color: #000; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.label.exact .lbl-tiny { width: calc(100% - 0.6mm); flex: 0 0 auto; }
+.lbl-tiny + .lbl-tiny { margin-top: 0.05mm; }
+.lbl-tiny-name { font-weight: 600; letter-spacing: -0.01em; }
 
 .lbl-code { width: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .lbl-code svg { max-width: 100%; }
@@ -863,9 +881,10 @@ body.label-open { overflow: hidden; }
   .label-page:not(:last-child) { break-after: page; page-break-after: always; }
   .label { break-inside: avoid; page-break-inside: avoid; border-color: #c2c9d1 !important; }
   .label.no-cut { border-color: transparent !important; }
-  .label-page.exact .label { break-inside: auto; page-break-inside: auto; outline: 0 !important; }
-  .label-page.exact .label.no-cut { border: 0 !important; }
-  .lbl-tiny { font-size: 2.2pt !important; color: #000 !important; }
+  .label-page.exact .label { break-inside: auto; page-break-inside: auto; outline: 0 !important; border: 0 !important; }
+  .label-slot::after { display: none !important; }
+  .label-page.exact.cut .label-slot::after { display: block !important; border: 0.2mm dashed #9aa3ad !important; }
+  .lbl-tiny { color: #000 !important; }
   .lbl-sku, .lbl-name, .lbl-nocode { color: #000 !important; }
   * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
 }
