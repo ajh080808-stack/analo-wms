@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261218d" />
+<link rel="stylesheet" href="assets/styles.css?v=20261218e" />
 </head>
 <body class="auth-locked">
 
@@ -70,6 +70,7 @@
   <button class="tab active" data-view="outbound" data-perm="can_outbound" type="button">출고 검수</button>
   <button class="tab" data-view="bot" data-perm="can_outbound" type="button"><span>자동 발주</span><span class="tab-dot" id="tabBotDot" aria-hidden="true"></span></button>
   <button class="tab" data-view="talktalk" data-perm="can_outbound" type="button"><span>💬 답변 보조</span></button>
+  <button class="tab" data-view="forecast" data-perm="can_outbound" type="button"><span>📊 판매·발주</span></button>
   <button class="tab" data-view="inbound" data-perm="can_inbound" type="button">입고</button>
   <button class="tab" data-view="stock" type="button">재고</button>
   <button class="tab" data-view="logs" type="button">입출고 내역</button>
@@ -481,6 +482,78 @@
     </div>
   </section>
 
+  <section class="view" id="view-forecast" hidden aria-label="판매·발주">
+    <!-- 판매·발주 — 네이버 스마트스토어 판매 기록만으로 판매 속도·품절 예측·발주 추천을 보여 준다.
+         서버(analo-sync) GET /wms/analytics/stock-forecast 읽기 전용. 재고·금액은 여기서 바뀌지 않는다. -->
+    <div class="fc-bar">
+      <div class="fc-bar-left">
+        <span class="fc-headline">📊 판매·발주</span>
+        <span class="fc-basis">스마트스토어 판매 기준</span>
+        <span class="dim small" id="fcMeta">불러오는 중...</span>
+      </div>
+      <div class="fc-bar-right">
+        <button class="btn small" id="btnFcRefresh" type="button">새로고침</button>
+      </div>
+    </div>
+
+    <div class="fc-error" id="fcError" hidden></div>
+
+    <div class="fc-kpis" id="fcKpis"></div>
+
+    <div class="fc-charts">
+      <div class="fc-card fc-card-wide">
+        <div class="fc-card-head"><b>최근 30일 일별 판매 추이</b><span class="dim small">막대=그날 판매 · 선=7일 이동평균</span></div>
+        <div class="fc-chart" id="fcDailyChart"></div>
+        <div class="fc-chart-tip dim small" id="fcDailyTip">막대를 누르면 그날 판매량을 보여 줍니다</div>
+      </div>
+      <div class="fc-card">
+        <div class="fc-card-head"><b>재고 vs 판매량</b><span class="dim small">품절·긴급 우선 · 최근 30일 판매</span></div>
+        <div class="fc-bars" id="fcBars"></div>
+      </div>
+      <div class="fc-card">
+        <div class="fc-card-head"><b>남은 예상 일수</b><span class="dim small">0~30일 · 빨강 5일 이내 · 주황 10일 이내</span></div>
+        <div class="fc-gauges" id="fcGauges"></div>
+      </div>
+    </div>
+
+    <div class="fc-controls">
+      <div class="fc-chips" id="fcStatusChips" role="tablist" aria-label="상태 필터"></div>
+      <div class="fc-selects">
+        <select id="fcModel" class="select" aria-label="기종"><option value="">기종 전체</option></select>
+        <select id="fcColor" class="select" aria-label="색상"><option value="">색상 전체</option></select>
+        <select id="fcCapacity" class="select" aria-label="용량"><option value="">용량 전체</option></select>
+        <input id="fcSearch" class="input" type="search" placeholder="SKU·상품명 검색" aria-label="판매·발주 검색" />
+        <select id="fcPeriod" class="select" aria-label="기준 기간">
+          <option value="weighted" selected>가중 (7·14·30일)</option>
+          <option value="7">최근 7일</option>
+          <option value="14">최근 14일</option>
+          <option value="30">최근 30일</option>
+        </select>
+        <select id="fcTarget" class="select" aria-label="목표 보유일수">
+          <option value="14">목표 14일</option>
+          <option value="21" selected>목표 21일</option>
+          <option value="30">목표 30일</option>
+        </select>
+        <select id="fcSort" class="select" aria-label="정렬">
+          <option value="urgent" selected>품절 임박순</option>
+          <option value="sold">많이 팔리는 순</option>
+          <option value="stock">재고 많은 순</option>
+          <option value="order">권장 발주 많은 순</option>
+        </select>
+      </div>
+      <div class="fc-actions">
+        <span class="dim small" id="fcCount"></span>
+        <button class="btn small primary" id="btnFcCopy" type="button">발주 목록 복사</button>
+        <button class="btn small" id="btnFcCsv" type="button">엑셀(CSV) 다운로드</button>
+      </div>
+    </div>
+
+    <div class="panel table-wrap fc-table-wrap">
+      <table class="table fc-table" id="fcTable"></table>
+    </div>
+    <p class="muted small fc-note">판매 속도는 최근 7·14·30일 실제 판매(취소·반품 제외)를 가중 평균한 일평균입니다. 최근 30일 판매 3건 미만은 <b>저회전·판매없음</b>으로 분류해 재고가 1개여도 발주에서 뺍니다. 권장 발주 = 일평균 × (목표 보유일수 + 리드타임 3일 + 안전재고 3일) − 현재고.</p>
+  </section>
+
 </main>
 
 <nav class="tabbar" id="tabbar" aria-label="하단 메뉴">
@@ -495,6 +568,10 @@
   <button class="tabbtn" data-view="talktalk" data-perm="can_outbound" type="button">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16v10.5H9.5L5 20v-4H4Z"/><path d="M8 9.5h8M8 12.5h5"/></svg>
     <span class="tabbtn-label">답변 보조</span>
+  </button>
+  <button class="tabbtn" data-view="forecast" data-perm="can_outbound" type="button">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V11M10 20V4M16 20v-7M20 20H4"/></svg>
+    <span class="tabbtn-label">판매·발주</span>
   </button>
   <button class="tabbtn" data-view="inbound" data-perm="can_inbound" type="button">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0 4-4m-4 4-4-4"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>
@@ -533,6 +610,6 @@
 <script src="assets/vendor/html5-qrcode.min.js"></script>
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/qrcode.min.js"></script>
-<script type="module" src="assets/app.js?v=20261218d"></script>
+<script type="module" src="assets/app.js?v=20261218e"></script>
 </body>
 </html>

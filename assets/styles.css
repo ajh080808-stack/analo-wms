@@ -1673,3 +1673,122 @@ body.auth-locked { background: #0e1419; }
   .tabbtn { font-size: 9.5px; padding: 7px 0 6px; }
   .tabbtn svg { width: 17px; height: 17px; }
 }
+
+/* ================= 📊 판매·발주 (스마트스토어 판매 기준) =================
+   상단 그래프 3종(일별 판매 추이 SVG · 재고 vs 판매량 막대 · 남은 일수 게이지) + 요약 카드 + 필터·표.
+   외부 라이브러리 없이 SVG/HTML/CSS 만 쓴다. 모바일에서도 가로 넘침이 없도록 min-width:0 을 지킨다. */
+.fc-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; padding: 2px 2px 10px; }
+.fc-bar-left { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; min-width: 0; }
+.fc-headline { font-size: 16px; font-weight: 800; letter-spacing: -0.02em; }
+.fc-basis { display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 700; padding: 2px 9px; border-radius: 999px; background: #e8eefc; border: 1px solid #c4d2f7; color: var(--blue-ink); white-space: nowrap; }
+.fc-error { margin: 0 0 10px; padding: 9px 12px; border-radius: 6px; background: var(--err-soft); border: 1px solid #f0b4ad; color: var(--err); font-size: 13px; font-weight: 600; }
+
+.fc-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+.fc-kpi { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 9px 11px; text-align: left; cursor: pointer; min-width: 0; font: inherit; color: inherit; }
+div.fc-kpi { cursor: default; }
+.fc-kpi:hover { border-color: var(--blue); }
+div.fc-kpi:hover { border-color: var(--line); }
+.fc-kpi.on { box-shadow: inset 0 -2px 0 var(--blue); background: #f5f8ff; }
+.fc-kpi b { display: block; font-family: var(--mono); font-size: 22px; font-weight: 700; line-height: 1.15; letter-spacing: -0.02em; }
+.fc-kpi span { display: block; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fc-kpi small { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fc-kpi.s-soldout b { color: #991b1b; }
+.fc-kpi.s-urgent b { color: #dc2626; }
+.fc-kpi.s-warn b { color: #d97706; }
+.fc-kpi.s-order b { color: var(--blue-ink); }
+.fc-kpi.s-low b { color: #475569; }
+
+.fc-charts { display: grid; grid-template-columns: 1.25fr 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+.fc-card { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; min-width: 0; }
+.fc-card-head { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; margin-bottom: 8px; min-width: 0; }
+.fc-card-head b { font-size: 13px; }
+.fc-chart { min-width: 0; overflow: hidden; }
+.fc-chart svg { display: block; width: 100%; height: auto; }
+.fc-chart-tip { margin-top: 4px; min-height: 16px; }
+.fc-bars, .fc-gauges { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+
+.fc-bar-row { display: grid; grid-template-columns: minmax(84px, 36%) minmax(0, 1fr); gap: 8px; align-items: center; min-width: 0; }
+.fc-bar-name { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.fc-bar-lines { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fc-bar-line { display: grid; grid-template-columns: 30px minmax(0, 1fr) 32px; gap: 4px; align-items: center; font-size: 11px; }
+.fc-bar-tag { color: var(--muted); font-size: 10.5px; }
+.fc-bar-track { display: block; height: 8px; background: #eef1f4; border-radius: 4px; overflow: hidden; min-width: 0; }
+.fc-bar-track i { display: block; height: 100%; border-radius: 4px; background: #64748b; }
+.fc-bar-track i.stock.urgent { background: #dc2626; }
+.fc-bar-track i.stock.out { background: #991b1b; }
+.fc-bar-track i.sold { background: #2f6fed; }
+.fc-bar-line b { text-align: right; font-family: var(--mono); font-weight: 700; font-size: 11px; }
+
+.fc-gauge-row { display: grid; grid-template-columns: minmax(84px, 38%) minmax(0, 1fr) 54px; gap: 6px; align-items: center; min-width: 0; }
+.fc-gauge-name { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.fc-gauge-track { display: block; position: relative; height: 10px; border-radius: 5px; background: #eef1f4; overflow: hidden; min-width: 0; }
+.fc-gauge-track i { display: block; height: 100%; border-radius: 5px; background: #16a34a; }
+.fc-gauge-track i.urgent { background: #dc2626; }
+.fc-gauge-track i.warn { background: #f59e0b; }
+.fc-gauge-track i.out { background: #991b1b; }
+.fc-gauge-label { text-align: right; font-size: 11px; font-family: var(--mono); font-weight: 700; white-space: nowrap; }
+
+.fc-controls { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.fc-chips { display: flex; gap: 5px; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; -webkit-overflow-scrolling: touch; }
+.fc-chip { flex: 0 0 auto; border: 1px solid var(--line); background: var(--panel-2); border-radius: 999px; padding: 4px 11px; font-size: 12px; font-weight: 600; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.fc-chip.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+.fc-chip .n { font-family: var(--mono); font-weight: 700; margin-left: 3px; opacity: .75; }
+.fc-selects { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; min-width: 0; }
+.fc-selects .select, .fc-selects .input { height: 32px; font-size: 12.5px; }
+.fc-selects #fcSearch { min-width: 150px; flex: 1 1 150px; }
+.fc-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.fc-actions #fcCount { margin-right: auto; }
+
+.fc-table-wrap { min-width: 0; }
+.fc-table td, .fc-table th { vertical-align: middle; }
+.fc-prod { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fc-prod b { font-size: 13px; }
+.fc-prod .fc-flags { display: flex; gap: 4px; flex-wrap: wrap; }
+.fc-flag { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: var(--warn-soft); color: var(--warn); border: 1px solid #e6cf95; white-space: nowrap; }
+.fc-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 46px; height: 22px; padding: 0 7px; border-radius: 3px; font-size: 11.5px; font-weight: 800; white-space: nowrap; border: 1px solid transparent; }
+.fc-badge.st-SOLD_OUT { background: #991b1b; color: #fff; }
+.fc-badge.st-URGENT { background: #fee2e2; color: #dc2626; border-color: #f7bcbc; }
+.fc-badge.st-WARN { background: #fef3c7; color: #b45309; border-color: #f3d38a; }
+.fc-badge.st-ENOUGH { background: #dcfce7; color: #15803d; border-color: #b6e6c4; }
+.fc-badge.st-LOW_ROTATION { background: #f1f5f9; color: #475569; border-color: #d9e0e8; }
+.fc-badge.st-NO_SALES { background: #f9fafb; color: #8a94a0; border: 1px dashed #cfd6dd; }
+.fc-days { display: flex; align-items: center; gap: 5px; min-width: 84px; }
+.fc-mini-gauge { display: block; width: 46px; height: 6px; border-radius: 3px; background: #eef1f4; overflow: hidden; flex: 0 0 auto; }
+.fc-mini-gauge i { display: block; height: 100%; border-radius: 3px; background: #16a34a; }
+.fc-mini-gauge i.urgent { background: #dc2626; }
+.fc-mini-gauge i.warn { background: #f59e0b; }
+.fc-mini-gauge i.out { background: #991b1b; }
+.fc-days b { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+.fc-rec { font-family: var(--mono); font-weight: 700; }
+.fc-rec.has { color: var(--blue-ink); }
+.fc-empty { text-align: center; color: var(--muted); padding: 22px 8px; font-size: 13px; }
+.fc-note { margin-top: 8px; }
+
+@media (max-width: 1180px) {
+  .fc-charts { grid-template-columns: 1fr 1fr; }
+  .fc-card-wide { grid-column: 1 / -1; }
+}
+@media (max-width: 900px) {
+  .fc-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .fc-kpi b { font-size: 19px; }
+}
+@media (max-width: 700px) {
+  .fc-charts { grid-template-columns: 1fr; }
+  .fc-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fc-card { padding: 9px 10px; }
+  .fc-selects .select, .fc-selects .input { flex: 1 1 44%; min-width: 0; }
+  .fc-selects #fcSearch { flex: 1 1 100%; }
+  /* 표 → 카드형 (768px 이하) */
+  .fc-table-wrap { padding: 0; background: transparent; border: 0; }
+  .fc-table, .fc-table tbody, .fc-table tr, .fc-table td { display: block; width: 100%; }
+  .fc-table thead { display: none; }
+  .fc-table tr { border: 1px solid var(--line); border-radius: 6px; margin: 0 0 8px; padding: 8px 10px; background: #fff; }
+  .fc-table td { display: flex; align-items: center; justify-content: space-between; gap: 10px; border: 0; padding: 3px 0; min-height: 24px; text-align: right; }
+  .fc-table td::before { content: attr(data-label); color: var(--muted); font-size: 11.5px; font-weight: 600; flex: 0 0 auto; text-align: left; }
+  .fc-table td.fc-cell-prod { text-align: left; }
+  .fc-table td.fc-cell-prod::before { display: none; }
+  .fc-table td.fc-cell-prod .fc-prod { width: 100%; }
+  .fc-table td .fc-days { justify-content: flex-end; }
+  .fc-table td.fc-empty { display: block; text-align: center; }
+  .fc-table td.fc-empty::before { display: none; }
+}

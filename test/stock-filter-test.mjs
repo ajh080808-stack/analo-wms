@@ -174,7 +174,7 @@ check(mobile520.includes('.sf-select, #stockFilterColor.sf-select, #stockFilterC
 
 const cssV = (html.match(/styles\.css\?v=([0-9a-z]+)/) || [])[1] || '';
 const jsV = (html.match(/app\.js\?v=([0-9a-z]+)/) || [])[1] || '';
-check(cssV === '20261218d' && cssV === jsV, 'index.html 캐시 버전 20261218d 일치', [cssV, jsV]);
+check(cssV === '20261218e' && cssV === jsV, 'index.html 캐시 버전 20261218e 일치', [cssV, jsV]);
 check(app.includes("stockname.js?v=20261218d"), 'app.js 의 stockname.js 캐시 버전 20261218d');
 
 console.log('\n' + (failed ? failed + ' FAIL' : 'ALL PASS'));

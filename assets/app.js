@@ -36,6 +36,11 @@ import {
 import {
   intentLabel, riskLabel, draftText, draftBadge, shippingChip, simulate
 } from './lib/talktalk.js?v=20261218b';
+import {
+  FORECAST_STATUS_CHIPS, flagLabel, forecastErrorMessage, fetchForecast, forecastFilterOptions,
+  filterForecast, sortForecast, countForecast, dailyChartSvg, stockVsSalesRows, gaugeRows,
+  gaugeTone, forecastOrderText, forecastCsv, forecastCsvFileName
+} from './lib/forecast.js?v=20261218e';
 
 /* ---------------- 유틸 ---------------- */
 
@@ -229,7 +234,7 @@ function rpcErrorText(res) {
   return map[res.error] || String(res.error || '잠시 후 다시 시도하세요');
 }
 
-const PERM_TABS = { outbound: 'can_outbound', bot: 'can_outbound', talktalk: 'can_outbound', inbound: 'can_inbound', accounts: 'is_admin' };
+const PERM_TABS = { outbound: 'can_outbound', bot: 'can_outbound', talktalk: 'can_outbound', forecast: 'can_outbound', inbound: 'can_inbound', accounts: 'is_admin' };
 
 function viewAllowed(view) {
   const need = PERM_TABS[view];
@@ -237,7 +242,7 @@ function viewAllowed(view) {
 }
 
 function firstAllowedView() {
-  const order = ['outbound', 'bot', 'talktalk', 'inbound', 'stock', 'logs', 'accounts', 'settings'];
+  const order = ['outbound', 'bot', 'talktalk', 'forecast', 'inbound', 'stock', 'logs', 'accounts', 'settings'];
   for (let i = 0; i < order.length; i++) if (viewAllowed(order[i])) return order[i];
   return 'settings';
 }
@@ -1106,12 +1111,306 @@ function focusTalktalkInput() {
   if (el && ST.view === 'talktalk') { try { el.focus(); } catch (e) {} }
 }
 
+/* ---------------- 📊 판매·발주 (스마트스토어 판매 기준) ----------------
+   서버(analo-sync) GET /wms/analytics/stock-forecast 하나만 부른다(읽기 전용).
+   판매 속도(최근 7·14·30일 가중 일평균)로 상태를 나누고, 최근 30일 판매 3건 미만은
+   '저회전·판매없음'으로 재고가 1개여도 발주에서 뺀다. 재고·금액은 이 화면에서 바뀌지 않는다. */
+
+const FC = {
+  loaded: false,
+  loading: false,
+  error: '',
+  data: null,
+  filter: { status: '', model: '', color: '', capacity: '', q: '' },
+  sort: 'urgent',
+  period: 'weighted',
+  targetDays: 21
+};
+
+async function fcToken() {
+  if (!ST.client) return '';
+  try {
+    const res = await ST.client.auth.getSession();
+    return (res && res.data && res.data.session && res.data.session.access_token) || '';
+  } catch (e) { return ''; }
+}
+
+async function loadForecast(force) {
+  if (FC.loading) return;
+  if (FC.loaded && !force) return;
+  FC.loading = true;
+  const errBox = $('#fcError');
+  const meta = $('#fcMeta');
+  if (errBox) errBox.hidden = true;
+  if (meta && !FC.data) meta.textContent = '불러오는 중...';
+  try {
+    const token = await fcToken();
+    const res = await fetchForecast({
+      syncUrl: (cfg && cfg.syncUrl) || '',
+      token: token,
+      period: FC.period,
+      targetDays: FC.targetDays
+    });
+    if (!res.ok) {
+      FC.error = res.message || '판매 분석을 불러오지 못했습니다';
+      if (errBox) { errBox.hidden = false; errBox.textContent = FC.error; }
+      if (meta) meta.textContent = '불러오지 못했습니다';
+      return;
+    }
+    FC.data = res.body;
+    FC.error = '';
+    FC.loaded = true;
+    renderForecast();
+  } finally {
+    FC.loading = false;
+  }
+}
+
+function fcKpiButton(key, value, label, sub, cls) {
+  const on = key && FC.filter.status === key ? ' on' : '';
+  const tag = key ? 'button' : 'div';
+  const attrs = key ? ' type="button" data-fc-kpi="' + esc(key) + '"' : '';
+  return '<' + tag + ' class="fc-kpi ' + cls + on + '"' + attrs + '>' +
+    '<b>' + esc(value) + '</b><span>' + esc(label) + '</span>' +
+    (sub ? '<small>' + esc(sub) + '</small>' : '') + '</' + tag + '>';
+}
+
+function renderFcKpis(data) {
+  const box = $('#fcKpis');
+  if (!box) return;
+  const s = data.summary || {};
+  const p = data.params || {};
+  box.innerHTML =
+    fcKpiButton('SOLD_OUT', s.stockout_count + '종', '품절 (재고 0)', '팔리는데 재고 없음', 's-soldout') +
+    fcKpiButton('URGENT', s.urgent_count + '종', '긴급 · ' + p.urgent_days + '일 이내', '지금 발주해야 함', 's-urgent') +
+    fcKpiButton('WARN', s.warn_count + '종', '주의 · ' + p.warn_days + '일 이내', '이번 주 검토', 's-warn') +
+    fcKpiButton('ORDER', s.order_sku_count + '종', '발주 대상 · ' + s.order_total_qty + '대', '목표 보유 ' + p.target_days + '일 기준', 's-order') +
+    fcKpiButton('', s.sold_30d + '대', '최근 30일 판매', '일평균 ' + s.avg_daily_30d + '대 · 오늘 ' + s.sold_today + '대', '') +
+    fcKpiButton('', s.low_rot_total_count + '종', '저회전·판매없음', '재고 ' + s.low_rot_stock_qty + '대 · 발주 0', 's-low');
+}
+
+function renderFcCharts(data) {
+  const daily = $('#fcDailyChart');
+  if (daily) daily.innerHTML = dailyChartSvg(data.daily || []);
+  const tip = $('#fcDailyTip');
+  if (tip) tip.textContent = '막대를 누르면 그날 판매량을 보여 줍니다';
+
+  const bars = $('#fcBars');
+  if (bars) {
+    const rows = stockVsSalesRows(data.items || [], 8);
+    bars.innerHTML = rows.length ? rows.map((r) => {
+      const sw = r.stock > 0 ? Math.max(3, Math.round((r.stock / r.max) * 100)) : 0;
+      const vw = Math.max(3, Math.round((r.sold / r.max) * 100));
+      const tone = r.stock <= 0 ? 'out' : ((r.status === 'URGENT' || r.status === 'SOLD_OUT' || r.status === 'WARN') ? 'urgent' : '');
+      return '<div class="fc-bar-row" title="' + esc(r.label + ' · 재고 ' + r.stock + '대 · 최근 30일 판매 ' + r.sold + '대') + '">' +
+        '<div class="fc-bar-name">' + esc(r.label) + '</div>' +
+        '<div class="fc-bar-lines">' +
+          '<div class="fc-bar-line"><span class="fc-bar-tag">재고</span><span class="fc-bar-track"><i class="stock ' + tone + '" style="width:' + sw + '%"></i></span><b>' + r.stock + '</b></div>' +
+          '<div class="fc-bar-line"><span class="fc-bar-tag">30일</span><span class="fc-bar-track"><i class="sold" style="width:' + vw + '%"></i></span><b>' + r.sold + '</b></div>' +
+        '</div></div>';
+    }).join('') : '<div class="fc-empty small">표시할 상품이 없습니다</div>';
+  }
+
+  const gauges = $('#fcGauges');
+  if (gauges) {
+    const rows = gaugeRows(data.items || [], 8);
+    gauges.innerHTML = rows.length ? rows.map((r) => {
+      const tone = gaugeTone(r.status);
+      const w = r.status === 'SOLD_OUT' ? 100 : Math.max(3, Math.round(r.pct));
+      return '<div class="fc-gauge-row" title="' + esc(r.label + ' · ' + r.statusLabel + ' · ' + r.daysLabel) + '">' +
+        '<div class="fc-gauge-name">' + esc(r.label) + '</div>' +
+        '<span class="fc-gauge-track"><i class="' + tone + '" style="width:' + w + '%"></i></span>' +
+        '<b class="fc-gauge-label">' + esc(r.daysLabel) + '</b></div>';
+    }).join('') : '<div class="fc-empty small">임박한 상품이 없습니다</div>';
+  }
+}
+
+function fcSetSelect(id, options) {
+  const el = $('#' + id);
+  if (!el) return;
+  const current = el.value;
+  el.innerHTML = options.map((o) => '<option value="' + esc(o.value) + '">' + esc(o.label) + '</option>').join('');
+  el.value = options.some((o) => o.value === current) ? current : '';
+}
+
+function renderFcFilters(data) {
+  const items = data.items || [];
+  const opt = forecastFilterOptions(items);
+  const cur = FC.filter;
+  fcSetSelect('fcModel', [{ value: '', label: '기종 전체' }].concat(opt.models.map((m) => ({ value: m, label: m }))));
+  fcSetSelect('fcColor', [{ value: '', label: '색상 전체' }].concat(opt.colors.map((c) => ({ value: c.code, label: c.label }))));
+  fcSetSelect('fcCapacity', [{ value: '', label: '용량 전체' }].concat(opt.capacities.map((c) => ({ value: c, label: c }))));
+  const model = $('#fcModel'), color = $('#fcColor'), cap = $('#fcCapacity'), search = $('#fcSearch');
+  if (model) { model.value = cur.model; cur.model = model.value; }
+  if (color) { color.value = cur.color; cur.color = color.value; }
+  if (cap) { cap.value = cur.capacity; cur.capacity = cap.value; }
+  if (search && document.activeElement !== search) search.value = cur.q;
+  const period = $('#fcPeriod'), target = $('#fcTarget'), sort = $('#fcSort');
+  if (period) period.value = FC.period;
+  if (target) target.value = String(FC.targetDays);
+  if (sort) sort.value = FC.sort;
+
+  const counts = countForecast(items);
+  const chips = $('#fcStatusChips');
+  if (chips) {
+    chips.innerHTML = FORECAST_STATUS_CHIPS.map((c) => {
+      const n = c.key === '' ? counts.total : (c.key === 'ORDER' ? counts.orderSku : (counts.byStatus[c.key] || 0));
+      const on = cur.status === c.key;
+      return '<button type="button" class="fc-chip' + (on ? ' on' : '') + '" role="tab" aria-selected="' + (on ? 'true' : 'false') +
+        '" data-fc-status="' + esc(c.key) + '">' + esc(c.label) + '<span class="n">' + n + '</span></button>';
+    }).join('');
+  }
+}
+
+function fcRowHtml(it) {
+  const tone = gaugeTone(it.status);
+  const pct = it.gauge == null ? 0 : Math.max(3, Math.min(100, Math.round((Number(it.gauge) / 30) * 100)));
+  const flags = (it.flags || []).map((f) => '<span class="fc-flag">' + esc(flagLabel(f)) + '</span>').join('');
+  return '<tr data-fc-sku="' + esc(it.sku) + '">' +
+    '<td data-label="상태"><span class="fc-badge st-' + esc(it.status) + '">' + esc(it.status_label) + '</span></td>' +
+    '<td class="fc-cell-prod" data-label="상품"><div class="fc-prod"><b>' + esc(it.name) + '</b>' +
+      '<span class="mono small dim">' + esc(it.sku) + '</span>' + (flags ? '<span class="fc-flags">' + flags + '</span>' : '') + '</div></td>' +
+    '<td class="mono" data-label="현재고"><b>' + it.stock + '</b></td>' +
+    '<td class="mono" data-label="7일 판매">' + it.sold_7 + '</td>' +
+    '<td class="mono" data-label="14일 판매">' + it.sold_14 + '</td>' +
+    '<td class="mono" data-label="30일 판매">' + it.sold_30 + '</td>' +
+    '<td class="mono" data-label="일평균">' + Number(it.daily_avg || 0).toFixed(2) + '</td>' +
+    '<td data-label="남은 일수"><div class="fc-days"><span class="fc-mini-gauge"><i class="' + tone + '" style="width:' + (it.status === 'SOLD_OUT' ? 100 : pct) + '%"></i></span><b>' + esc(it.days_label) + '</b></div></td>' +
+    '<td class="mono" data-label="예상 품절">' + esc(it.stockout_label) + '</td>' +
+    '<td data-label="권장 발주"><b class="fc-rec' + (Number(it.recommended_qty) > 0 ? ' has' : '') + '">' + it.recommended_qty + '</b></td>' +
+  '</tr>';
+}
+
+function fcFiltered() {
+  const data = FC.data;
+  if (!data) return [];
+  return sortForecast(filterForecast(data.items || [], FC.filter), FC.sort);
+}
+
+function renderFcTable() {
+  const data = FC.data;
+  const table = $('#fcTable');
+  if (!data || !table) return;
+  const filtered = fcFiltered();
+  table.innerHTML = '<thead><tr><th>상태</th><th>상품</th><th>현재고</th><th>7일</th><th>14일</th><th>30일</th><th>일평균</th><th>남은 일수</th><th>예상 품절</th><th>권장 발주</th></tr></thead>' +
+    '<tbody>' + (filtered.length ? filtered.map(fcRowHtml).join('') : '<tr><td colspan="10" class="fc-empty">조건에 맞는 상품이 없습니다</td></tr>') + '</tbody>';
+  const count = $('#fcCount');
+  if (count) {
+    const c = countForecast(filtered);
+    count.textContent = filtered.length + '종 표시 · 권장 발주 ' + c.orderSku + '종 ' + c.orderQty + '대';
+  }
+}
+
+function renderForecast() {
+  const data = FC.data;
+  if (!data) return;
+  const meta = $('#fcMeta');
+  const d = data.data || {};
+  if (meta) {
+    const start = d.start_date ? d.start_date.replace(/-/g, '.') : '';
+    const end = d.end_date ? d.end_date.replace(/-/g, '.') : '';
+    const parts = ['스마트스토어 결제 기준'];
+    if (start) parts.push('수집 ' + start + ' ~ ' + end + ' (' + (d.days || 0) + '일 · ' + (d.line_count || 0) + '건)');
+    if (d.unmapped_count) parts.push('미매핑 ' + d.unmapped_count + '건');
+    if (d.low_confidence) parts.push('데이터 축적 중(신뢰도 낮음)');
+    meta.textContent = parts.join(' · ');
+  }
+  renderFcKpis(data);
+  renderFcCharts(data);
+  renderFcFilters(data);
+  renderFcTable();
+}
+
+function fcDownloadCsv() {
+  const data = FC.data;
+  if (!data) return;
+  const csv = forecastCsv(fcFiltered(), { targetDays: FC.targetDays });
+  try {
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = forecastCsvFileName(data.today);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) {} }, 1500);
+    toast('발주 목록 CSV를 내려받았습니다', 'ok', 2200);
+  } catch (e) {
+    toast('CSV를 만들지 못했습니다', 'err', 3000);
+  }
+}
+
+function bindForecastUI() {
+  const refresh = $('#btnFcRefresh');
+  if (refresh) refresh.addEventListener('click', async () => {
+    FC.loaded = false;
+    await loadForecast(true);
+    if (!FC.error) toast('판매 분석을 새로 고쳤습니다', 'ok', 1800);
+  });
+  const kpis = $('#fcKpis');
+  if (kpis) kpis.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-fc-kpi]');
+    if (!b) return;
+    const key = b.dataset.fcKpi || '';
+    FC.filter.status = FC.filter.status === key ? '' : key;
+    if (FC.data) { renderFcKpis(FC.data); renderFcFilters(FC.data); renderFcTable(); }
+  });
+  const chips = $('#fcStatusChips');
+  if (chips) chips.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-fc-status]');
+    if (!b) return;
+    FC.filter.status = b.dataset.fcStatus || '';
+    if (FC.data) { renderFcKpis(FC.data); renderFcFilters(FC.data); renderFcTable(); }
+  });
+  ['fcModel', 'fcColor', 'fcCapacity'].forEach((id) => {
+    const el = $('#' + id);
+    if (!el) return;
+    el.addEventListener('change', () => {
+      if (id === 'fcModel') FC.filter.model = el.value;
+      if (id === 'fcColor') FC.filter.color = el.value;
+      if (id === 'fcCapacity') FC.filter.capacity = el.value;
+      renderFcTable();
+    });
+  });
+  const search = $('#fcSearch');
+  if (search) search.addEventListener('input', () => { FC.filter.q = search.value || ''; renderFcTable(); });
+  const sort = $('#fcSort');
+  if (sort) sort.addEventListener('change', () => { FC.sort = sort.value || 'urgent'; renderFcTable(); });
+  const period = $('#fcPeriod');
+  if (period) period.addEventListener('change', () => { FC.period = period.value || 'weighted'; FC.loaded = false; loadForecast(true).catch(() => {}); });
+  const target = $('#fcTarget');
+  if (target) target.addEventListener('change', () => { FC.targetDays = Number(target.value) || 21; FC.loaded = false; loadForecast(true).catch(() => {}); });
+  const copyBtn = $('#btnFcCopy');
+  if (copyBtn) copyBtn.addEventListener('click', async () => {
+    if (!FC.data) return;
+    const text = forecastOrderText(FC.data);
+    const ok = await copyToClipboard(text);
+    if (!ok) { toast('복사하지 못했습니다. 화면의 표를 직접 선택해 주세요', 'err', 3200); return; }
+    const label = copyBtn.textContent;
+    copyBtn.textContent = '복사됨!';
+    toast('발주 목록을 복사했습니다', 'ok', 2000);
+    setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = label; }, 1400);
+  });
+  const csvBtn = $('#btnFcCsv');
+  if (csvBtn) csvBtn.addEventListener('click', fcDownloadCsv);
+  const daily = $('#fcDailyChart');
+  if (daily) daily.addEventListener('click', (e) => {
+    const g = e.target.closest('[data-fc-day]');
+    const tip = $('#fcDailyTip');
+    if (!g || !tip || !FC.data) return;
+    const day = (FC.data.daily || []).find((d) => d.date === g.dataset.fcDay);
+    if (!day) return;
+    tip.textContent = day.date + ' (' + day.label + ') · ' + day.qty + '대 판매 · 7일 이동평균 ' + (day.ma7 == null ? '-' : day.ma7) + '대';
+  });
+}
+
 /* ---------------- 화면 전환 ---------------- */
 
 function setView(view) {
   if (!viewAllowed(view)) view = firstAllowedView();
   ST.view = view;
-  ['outbound', 'bot', 'talktalk', 'inbound', 'stock', 'logs', 'accounts', 'settings'].forEach((v) => {
+  ['outbound', 'bot', 'talktalk', 'forecast', 'inbound', 'stock', 'logs', 'accounts', 'settings'].forEach((v) => {
     const el = document.getElementById('view-' + v);
     if (el) el.hidden = v !== view;
   });
@@ -1119,6 +1418,7 @@ function setView(view) {
   $$('.tabbtn').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   if (view === 'bot') { loadBot(false); }
   if (view === 'talktalk') { focusTalktalkInput(); }
+  if (view === 'forecast') { loadForecast(false).catch(() => {}); }
   if (view === 'logs') { refreshLogs().catch(() => {}); }
   if (view === 'inbound') { loadRecentIn().catch(() => {}); }
   if (view === 'settings') { fillSettings(); }
@@ -1133,6 +1433,7 @@ function renderCurrentView(quiet) {
   else if (ST.view === 'bot') { renderBotPanel(); }
   else if (ST.view === 'inbound') { renderInbound(); }
   else if (ST.view === 'stock') { renderStock(); }
+  else if (ST.view === 'forecast') { renderForecast(); }
   else if (ST.view === 'accounts') { renderAccounts(); }
   else if (ST.view === 'settings') { renderSettingsMeta(); }
 }
@@ -4467,6 +4768,7 @@ async function handleLogin(event) {
 async function init() {
   bindGlobal();
   bindTalktalkUI();
+  bindForecastUI();
   startDayWatch();
   startBotWatch();
   if (cfg.url && cfg.key && window.supabase) {
