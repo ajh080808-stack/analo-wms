@@ -6,7 +6,7 @@
      없으면 '팔렸습니다' 알림 1건
    - 자동 취소승인(AUTO_CANCEL 성공) · 취소보류(AUTO_CANCEL_SKIPPED) · 실패(FAILED_PERMANENT)
      → 확인 전까지 남는 알림(색 구분)
-   - 발송처리 거절 사유(취소·반품·클레임) 판정 → 빨간 경고 문구
+   - 발송처리 거절 사유(refusal_code) 등급 판정 → 빨간 폐기 경고 / 부분취소 / 일반 보류 문구
 
    알림은 '확인'을 누르기 전에는 지우지 않는다. 자동으로 사라지는 타이머는 두지 않는다. */
 
@@ -23,7 +23,9 @@ const KIND_META = {
   cancel: { label: '취소승인', color: 'cancel' },
   skip: { label: '취소보류', color: 'skip' },
   failed: { label: '처리실패', color: 'failed' },
-  refused: { label: '취소된 주문', color: 'failed' }
+  refused: { label: '취소된 주문', color: 'failed' },
+  partial: { label: '부분 취소 확인', color: 'skip' },
+  held: { label: '발송처리 보류', color: 'skip' }
 };
 
 export function alertKindLabel(kind) {
@@ -258,51 +260,95 @@ export function alertLine(a) {
   return bits.join(' · ');
 }
 
-/* ---------------- 발송처리 거절(취소·반품·클레임) 판정 ---------------- */
+/* ---------------- 발송처리 거절(refusal_code) → 경고 등급 ----------------
+   2026-12-19 사고: 서버 안내문에 들어 있던 '취소'라는 글자만 보고 WMS 가 '취소된 주문 → 송장 폐기'라는
+   빨간 경고를 띄웠다. 이제는 문자열을 읽지 않고 서버(analo-sync /wms/dispatch)가 내려준
+   구조화된 refusal_code 하나만 본다.
+     canceled · returned                     → 'discard' : 빨간 '송장 폐기' 모달
+     partial_canceled                        → 'partial' : 부분 취소 안내(전체 폐기 금지)
+     payment_waiting · not_confirmed ·
+     exchange · claim · error                → 'hold'    : 일반 보류 알림(폐기 금지, 상태 확인 후 재시도)
+     그 밖(빈 값·모르는 값)                  → ''        : 경고 없음(일반 오류·일시 장애) */
 
-const REFUSAL_RULES = [
-  { kind: 'cancel', words: ['취소'] },
-  { kind: 'return', words: ['반품'] },
-  { kind: 'claim', words: ['교환', '클레임'] }
+export const DISPATCH_REFUSAL_CODES = [
+  'canceled', 'returned', 'partial_canceled', 'payment_waiting',
+  'not_confirmed', 'exchange', 'claim', 'error'
 ];
 
-/* 서버가 준 거절 사유 → 'cancel' | 'return' | 'claim' | ''
-   (네이버: '구매자가 취소한 주문입니다' / '반품이 완료된 주문입니다' / '교환 진행 중인 주문입니다'
-    / '클레임(CANCEL/…)이 진행 중인 주문입니다', 카페24: '…거절했습니다 - <사유>') */
-export function dispatchRefusalKind(message, code) {
-  const msg = text(message);
-  if (!msg) return '';
-  /* 발송처리 자체가 실패한 것이 아니라 '취소된 주문' 임을 알리는 문구만 잡는다.
-     '취소' 버튼 안내 같은 일반 문구가 섞이지 않도록 거절/상태 문구 안에서만 본다. */
-  const fromCode = String(code || '');
-  if (!fromCode && !/거절|취소한 주문|반품이|교환|클레임|취소된 주문/.test(msg)) return '';
-  for (let i = 0; i < REFUSAL_RULES.length; i++) {
-    const rule = REFUSAL_RULES[i];
-    if (rule.words.some((w) => msg.indexOf(w) !== -1)) return rule.kind;
-  }
+export function dispatchRefusalGrade(code) {
+  const c = text(code);
+  if (c === 'canceled' || c === 'returned') return 'discard';
+  if (c === 'partial_canceled') return 'partial';
+  if (c === 'payment_waiting' || c === 'not_confirmed' || c === 'exchange' || c === 'claim' || c === 'error') return 'hold';
   return '';
 }
 
-/* 빨간 경고 모달 문구 */
-export function refusalWarning(kind) {
-  if (kind === 'return') {
+/* refusal_code → 모달 문구. 모르는 코드면 null */
+export function refusalWarning(code) {
+  const c = text(code);
+  const grade = dispatchRefusalGrade(c);
+  if (!grade) return null;
+  if (c === 'returned') {
     return {
+      grade, kind: 'refused', color: 'failed', alertText: '포장하지 말고 송장을 폐기하세요',
       title: '🚫 이미 반품된 주문입니다!',
       sub: '포장하지 말고 송장을 폐기하세요',
       detail: '이 주문은 반품이 끝난 건이라 쇼핑몰이 발송처리를 받지 않습니다. 상품을 싸지 말고 송장을 폐기한 뒤 반품 확인 대기에서 처리하세요.'
     };
   }
-  if (kind === 'claim') {
+  if (c === 'canceled') {
     return {
-      title: '🚫 클레임이 진행 중인 주문입니다!',
+      grade, kind: 'refused', color: 'failed', alertText: '포장하지 말고 송장을 폐기하세요',
+      title: '🚫 이미 취소된 주문입니다!',
       sub: '포장하지 말고 송장을 폐기하세요',
-      detail: '구매자가 교환·취소를 요청한 주문이라 쇼핑몰이 발송처리를 받지 않습니다. 상품을 싸지 말고 송장을 폐기한 뒤 쇼핑몰에서 클레임 내용을 확인하세요.'
+      detail: '구매자가 취소한 주문이라 쇼핑몰이 발송처리를 받지 않습니다. 상품을 싸지 말고 송장을 폐기하세요. 재고는 재고 탭에서 한번 확인해 주세요.'
+    };
+  }
+  if (c === 'partial_canceled') {
+    return {
+      grade, kind: 'partial', color: 'skip', alertText: '송장 전체를 폐기하지 마세요',
+      title: '⚠️ 일부 품목만 취소된 주문입니다',
+      sub: '송장 전체를 폐기하지 마세요',
+      detail: '합포장된 주문 중 일부만 취소됐습니다. 취소된 품목만 빼고 남은 품목은 그대로 보내세요. 전체 송장을 폐기하면 나갈 상품을 놓칩니다. 스토어에서 취소된 품목을 확인해 주세요.'
+    };
+  }
+  if (c === 'payment_waiting') {
+    return {
+      grade, kind: 'held', color: 'skip', alertText: '송장을 폐기하지 마세요',
+      title: '⏳ 아직 입금 전인 주문입니다',
+      sub: '송장을 폐기하지 말고 입금 확인 후 다시 시도하세요',
+      detail: '아직 입금 전(무통장입금 대기)이라 쇼핑몰이 발송처리를 받지 않습니다. 송장은 그대로 두고, 입금이 확인된 뒤 같은 송장번호로 다시 발송처리하세요.'
+    };
+  }
+  if (c === 'not_confirmed') {
+    return {
+      grade, kind: 'held', color: 'skip', alertText: '송장을 폐기하지 마세요',
+      title: '⏳ 발주확인이 안 된 주문입니다',
+      sub: '송장을 폐기하지 말고 스토어에서 발주확인 후 다시 시도하세요',
+      detail: '네이버 발주확인이 되지 않아 발송처리가 거절됐습니다. 스마트스토어에서 발주확인을 한 뒤 같은 송장번호로 다시 시도하세요.'
+    };
+  }
+  if (c === 'exchange') {
+    return {
+      grade, kind: 'held', color: 'skip', alertText: '송장을 폐기하지 마세요',
+      title: '⏳ 교환 진행 중인 주문입니다',
+      sub: '송장을 폐기하지 말고 스토어에서 교환 내용을 확인하세요',
+      detail: '교환 신청이 진행 중이라 쇼핑몰이 발송처리를 받지 않습니다. 스마트스토어에서 교환 내용을 확인한 뒤 다시 시도하세요.'
+    };
+  }
+  if (c === 'claim') {
+    return {
+      grade, kind: 'held', color: 'skip', alertText: '송장을 폐기하지 마세요',
+      title: '⏳ 클레임이 진행 중인 주문입니다',
+      sub: '송장을 폐기하지 말고 스토어 상태를 확인하세요',
+      detail: '구매자가 취소·반품·교환을 요청한 주문이라 쇼핑몰이 발송처리를 받지 않습니다. 스토어에서 클레임 내용을 확인한 뒤 처리하세요.'
     };
   }
   return {
-    title: '🚫 이미 취소된 주문입니다!',
-    sub: '포장하지 말고 송장을 폐기하세요',
-    detail: '구매자가 취소한 주문이라 쇼핑몰이 발송처리를 받지 않습니다. 상품을 싸지 말고 송장을 폐기하세요. 재고는 이미 복구되어 있습니다.'
+    grade, kind: 'held', color: 'skip', alertText: '송장을 폐기하지 마세요',
+    title: '⏳ 발송처리가 거절됐습니다',
+    sub: '송장을 폐기하지 말고 스토어 상태를 확인한 뒤 다시 시도하세요',
+    detail: '쇼핑몰이 발송처리를 거절했습니다. 주문 상태를 확인한 뒤 같은 송장번호로 다시 시도하세요.'
   };
 }
 

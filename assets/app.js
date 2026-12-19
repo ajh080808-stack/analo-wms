@@ -17,7 +17,7 @@ import {
 import { channelBadge, channelBadgeHtml } from './lib/channel.js?v=20261217l';
 import {
   canDispatch, dispatchChannelLabel, dispatchPlatform, isValidTracking, normalizeTrackingInput
-} from './lib/dispatch.js?v=20261217l';
+} from './lib/dispatch.js?v=20261219a';
 import { buildLogenRows, buildLogenWorkbook, logenFileName, logenTargets, pruneLogenSelection, isLogenTarget } from './lib/logenexcel.js?v=20261217l';
 import { parseAblyOrder, ablyProductOptionLabel, ABLY_STORE_ID } from './lib/ably.js?v=20261217l';
 import {
@@ -31,8 +31,8 @@ import {
 } from './lib/bot.js?v=20261217l';
 import {
   shipmentsToAlerts, logsToAlerts, mergeAlerts, ackAlert, alertHeadline, tabTitle, alertLine,
-  alertKindLabel, isSaleKind, saleCount, dispatchRefusalKind, refusalWarning
-} from './lib/salealert.js?v=20261217l';
+  alertKindLabel, isSaleKind, saleCount, dispatchRefusalGrade, refusalWarning
+} from './lib/salealert.js?v=20261219a';
 import {
   intentLabel, riskLabel, draftText, draftBadge, shippingChip, simulate
 } from './lib/talktalk.js?v=20261218b';
@@ -739,38 +739,44 @@ function bindSaleAlerts() {
   renderSaleAlerts();
 }
 
-/* 발송처리 거절 사유가 취소·반품·클레임이면 큰 빨간 경고를 띄운다.
-   실수로 택배를 싸지 않도록, 확인 전까지 화면 알림에도 남긴다. */
-function showDispatchRefusal(ship, message, kind) {
-  const w = refusalWarning(kind);
-  sndErr();
-  buzz([140, 70, 140]);
+/* 발송처리 거절 — 서버가 내려준 refusal_code 로만 경고 등급을 고른다(문자열 매칭 없음).
+   - discard(canceled·returned) : 빨간 '송장 폐기' 모달
+   - partial(partial_canceled)   : 부분 취소 안내 모달(전체 송장 폐기 금지)
+   - hold(payment_waiting·not_confirmed·exchange·claim·error) : 일반 보류 알림(폐기 금지, 상태 확인 후 재시도)
+   2026-12-19: 안내문의 '취소' 글자만 보고 폐기 경고를 띄우던 오작동을 고치면서 문자열 판정을 없앴다. */
+function showDispatchRefusal(ship, message, code) {
+  const w = refusalWarning(code);
+  if (!w) return null;
+  const discard = w.grade === 'discard';
+  const cls = discard ? 'refuse' : (w.grade === 'partial' ? 'partial' : 'hold');
+  if (discard) { sndErr(); buzz([140, 70, 140]); }
+  else { buzz([60, 40, 60]); }
   const tail = botOrderTail(ship && ship.order_no);
   const who = (ship && ship.recipient) || '수하인 없음';
   const badge = channelBadge(ship);
   pushAlerts([{
     key: 'refused:' + String(ship && ship.shipment_id != null ? ship.shipment_id : (ship && ship.order_no) || ''),
-    kind: 'refused',
-    color: 'failed',
+    kind: w.kind,
+    color: w.color,
     at: fmtTime(new Date()),
     channelKey: (badge && badge.key) || '',
     channelLabel: (badge && badge.label) || '',
     recipient: who,
     orderTail: tail,
-    itemLabel: '포장하지 말고 송장을 폐기하세요',
+    itemLabel: w.alertText,
     qty: 0,
-    note: w.title.replace('🚫 ', '') + ' — ' + message
+    note: w.title.replace(/^[^\s]+\s+/, '') + ' — ' + message
   }]);
   const m = openModal({
     title: w.title,
     sub: who + (tail ? ' · 주문 끝자리 ' + tail : ''),
     size: 'narrow',
-    body: '<div class="refuse-warn">' +
-        '<div class="refuse-big">' + esc(w.sub) + '</div>' +
-        '<p class="refuse-detail">' + esc(w.detail) + '</p>' +
-        '<div class="refuse-server">쇼핑몰 응답: ' + esc(message) + '</div>' +
+    body: '<div class="' + cls + '-warn">' +
+        '<div class="' + cls + '-big">' + esc(w.sub) + '</div>' +
+        '<p class="' + cls + '-detail">' + esc(w.detail) + '</p>' +
+        '<div class="' + cls + '-server">쇼핑몰 응답: ' + esc(message) + '</div>' +
       '</div>',
-    footer: '<span class="spacer"></span><button class="btn danger" type="button" data-ok>확인했습니다</button>',
+    footer: '<span class="spacer"></span><button class="btn ' + (discard ? 'danger' : 'primary') + '" type="button" data-ok>' + (discard ? '확인했습니다' : '확인') + '</button>',
     dismissible: true
   });
   m.foot.addEventListener('click', (e) => { if (e.target.closest('[data-ok]')) m.close(); });
@@ -2689,13 +2695,14 @@ async function registerDispatch() {
 
   if (!res || !res.ok) {
     const message = (res && res.message) || '발송처리하지 못했습니다';
-    /* 취소·반품·클레임으로 거절된 건은 다시 시도할 수 없다. 입력칸을 비우고 큰 빨간 경고를 띄운다. */
-    const refusal = dispatchRefusalKind(message, res && res.code);
+    /* 서버가 refusal_code 를 내려준 경우에만 경고 모달을 띄운다 — 문자열은 보지 않는다. */
+    const refusalCode = (res && res.refusal_code) || (res && res.body && res.body.refusal_code) || '';
+    const refusal = dispatchRefusalGrade(refusalCode) ? refusalCode : '';
     ST.dispatchError = message;
     ST.dispatchValue = refusal ? '' : tracking;
     renderTicket();
     focusDispatchInput();
-    /* 취소·반품 경고 모달이 뜼 때는 큰 flash 글자가 모달을 가리지 않도록 띄우지 않는다. */
+    /* 경고 모달이 뜰 때는 큰 flash 글자가 모달을 가리지 않도록 띄우지 않는다. */
     if (refusal) showDispatchRefusal(ship, message, refusal);
     else flashErr('발송처리 실패', message.slice(0, 60));
     toast(message, 'err', 5600);

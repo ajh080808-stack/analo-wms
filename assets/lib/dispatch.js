@@ -98,6 +98,9 @@ export async function postDispatch(opts) {
     status: res.status,
     code: (body && body.code) || 'http_' + res.status,
     message: dispatchErrorMessage(res.status, body),
+    /* 서버가 구조화해 내려준 거절 종류(canceled/returned/partial_canceled/payment_waiting/
+       not_confirmed/exchange/claim/error). 화면은 이 코드로만 경고 등급을 고른다. */
+    refusal_code: (body && body.refusal_code) || '',
     body: body
   };
 }

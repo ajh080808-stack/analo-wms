@@ -79,10 +79,11 @@ check(JSON.parse(captured.init.body).tracking_no === '45827096442', '송장번�
 
 const failFetch = async () => ({
   ok: false, status: 502,
-  json: async () => ({ ok: false, code: 'naver_rejected', message: '네이버가 발송처리를 거절했습니다 - 취소된 주문' })
+  json: async () => ({ ok: false, code: 'naver_rejected', refusal_code: 'canceled', message: '네이버가 발송처리를 거절했습니다 - 취소된 주문' })
 });
 const failRes = await postDispatch({ syncUrl: 'https://sync.analo.kr', token: 't', shipmentId: 1, trackingNo: '45827096442', fetchImpl: failFetch });
 check(failRes.ok === false && failRes.status === 502 && failRes.code === 'naver_rejected', '실패 응답 그대로 전달', failRes);
+check(failRes.refusal_code === 'canceled', '서버 refusal_code 전달', failRes.refusal_code);
 
 const netFail = await postDispatch({
   syncUrl: 'https://sync.analo.kr', token: 't', shipmentId: 1, trackingNo: '45827096442',
@@ -93,22 +94,26 @@ check(netFail.ok === false && netFail.code === 'network', '네트워크 오류 �
 const noUrl = await postDispatch({ syncUrl: '', shipmentId: 1, trackingNo: '45827096442', fetchImpl: fakeFetch });
 check(noUrl.ok === false && noUrl.code === 'no_sync_url', '서버 주소 없으면 실행하지 않음');
 
-/* ---------- 6. 취소·반품 거절 → 큰 빨간 경고 판정(2026-12-17) ---------- */
+/* ---------- 6. refusal_code → 경고 등급 (2026-12-19: 문자열 매칭 폐지) ---------- */
 {
   const sa = await import('../assets/lib/salealert.js');
-  check(sa.dispatchRefusalKind(failRes.message, failRes.code) === 'cancel',
-    '취소 거절 문구 → cancel(포장 금지 경고)', sa.dispatchRefusalKind(failRes.message, failRes.code));
-  check(sa.dispatchRefusalKind('네이버가 발송처리를 거절했습니다 - 1: 반품이 완료된 주문입니다', 'naver_rejected') === 'return',
-    '반품 거절 문구 → return');
-  check(sa.dispatchRefusalKind('카페24가 발송처리를 거절했습니다 - 교환 진행 중인 주문입니다', 'cafe24_rejected') === 'claim',
-    '교환 거절 문구 → claim');
-  check(sa.dispatchRefusalKind(netFail.message, netFail.code) === '', '네트워크 오류에는 빨간 경고를 띄우지 않는다');
-  check(sa.refusalWarning('cancel').title === '🚫 이미 취소된 주문입니다!', '빨간 경고 제목');
-  check(sa.refusalWarning('cancel').sub === '포장하지 말고 송장을 폐기하세요', '빨간 경고 안내');
+  check(failRes.refusal_code === 'canceled' && sa.dispatchRefusalGrade(failRes.refusal_code) === 'discard',
+    'canceled → 빨간 폐기 경고');
+  check(sa.dispatchRefusalGrade('returned') === 'discard', 'returned → 빨간 폐기 경고');
+  check(sa.dispatchRefusalGrade('partial_canceled') === 'partial', 'partial_canceled → 부분취소 안내');
+  check(sa.dispatchRefusalGrade('payment_waiting') === 'hold', 'payment_waiting → 일반 보류(폐기 금지)');
+  check(sa.dispatchRefusalGrade('not_confirmed') === 'hold', 'not_confirmed → 일반 보류');
+  check(sa.dispatchRefusalGrade('exchange') === 'hold' && sa.dispatchRefusalGrade('claim') === 'hold' && sa.dispatchRefusalGrade('error') === 'hold',
+    'exchange·claim·error → 일반 보류');
+  check(sa.dispatchRefusalGrade(netFail.code) === '' && sa.dispatchRefusalGrade('') === '', '네트워크 오류·빈 값에는 경고 없음');
+  check(sa.refusalWarning('canceled').title === '🚫 이미 취소된 주문입니다!', '빨간 경고 제목');
+  check(sa.refusalWarning('canceled').sub === '포장하지 말고 송장을 폐기하세요', '빨간 경고 안내');
+  check(sa.refusalWarning('payment_waiting').sub.includes('폐기하지 말고'), '입금 대기 안내(폐기 금지)');
   const appSrc = readFileSync(new URL('../assets/app.js', import.meta.url), 'utf8');
-  check(appSrc.includes("const refusal = dispatchRefusalKind(message, res && res.code)")
-    && appSrc.includes('showDispatchRefusal(ship, message, refusal)'),
-    'app.js: 발송처리 실패 경로에서 취소·반품이면 경고 모달');
+  check(appSrc.includes('dispatchRefusalGrade(refusalCode)')
+    && appSrc.includes('showDispatchRefusal(ship, message, refusal)')
+    && !appSrc.includes('dispatchRefusalKind('),
+    'app.js: refusal_code 로만 경고 모달');
 }
 
 console.log(failed ? '\nFAILED ' + failed : '\nALL PASS');

@@ -130,27 +130,37 @@ const ITEMS = [
   check(sa.mergeAlerts(null, null).length === 0, 'null 안전');
 }
 
-/* ---------- 5. 발송처리 거절(취소·반품·클레임) 판정 ---------- */
+/* ---------- 5. 발송처리 거절(refusal_code) → 경고 등급 (2026-12-19) ---------- */
 {
-  check(sa.dispatchRefusalKind('네이버가 발송처리를 거절했습니다 - 1234567: 구매자가 취소한 주문입니다') === 'cancel',
-    '네이버 취소 거절 → cancel');
-  check(sa.dispatchRefusalKind('네이버가 발송처리를 거절했습니다 - 1234567: 반품이 완료된 주문입니다') === 'return',
-    '반품 거절 → return');
-  check(sa.dispatchRefusalKind('카페24가 발송처리를 거절했습니다 - 교환 진행 중인 주문입니다') === 'claim',
-    '교환/클레임 → claim');
-  check(sa.dispatchRefusalKind('네이버가 발송처리를 거절했습니다 - 1: 클레임(CANCEL/CANCEL_DONE)이 진행 중인 주문입니다') === 'claim',
-    '클레임 문구 → claim');
-  check(sa.dispatchRefusalKind('송장번호는 숫자 8~14자리입니다') === '', '일반 오류는 경고 대상 아님');
-  check(sa.dispatchRefusalKind('서버에 연결하지 못했습니다. 네트워크를 확인해 주세요') === '', '네트워크 오류는 경고 대상 아님');
-  check(sa.dispatchRefusalKind('') === '' && sa.dispatchRefusalKind(null) === '', '빈 값 안전');
+  /* 문자열 매칭 폐지: 판정 함수가 더 이상 없다 */
+  check(typeof sa.dispatchRefusalKind === 'undefined', 'dispatchRefusalKind 문자열 판정 폐지');
+  /* 빨간 송장 폐기 모달은 진짜 취소·반품일 때만 */
+  check(sa.dispatchRefusalGrade('canceled') === 'discard', 'canceled → discard(빨간 폐기)');
+  check(sa.dispatchRefusalGrade('returned') === 'discard', 'returned → discard(빨간 폐기)');
+  /* 부분 취소 */
+  check(sa.dispatchRefusalGrade('partial_canceled') === 'partial', 'partial_canceled → partial(전체 폐기 금지)');
+  /* 일반 보류 */
+  for (const c of ['payment_waiting', 'not_confirmed', 'exchange', 'claim', 'error']) {
+    check(sa.dispatchRefusalGrade(c) === 'hold', c + ' → hold(일반 보류)');
+  }
+  /* 일반 오류·네트워크 오류·빈 값에는 경고 없음 */
+  check(sa.dispatchRefusalGrade('') === '' && sa.dispatchRefusalGrade(null) === '' && sa.dispatchRefusalGrade(undefined) === '', '빈 값 안전');
+  check(sa.dispatchRefusalGrade('naver_rejected') === '' && sa.dispatchRefusalGrade('network') === '', '일반 오류·네트워크 오류는 경고 대상 아님');
+  check(sa.dispatchRefusalGrade('송장번호는 숫자 8~14자리입니다') === '', '문자열을 코드로 오인하지 않는다');
 
-  const c = sa.refusalWarning('cancel');
-  check(c.title === '🚫 이미 취소된 주문입니다!' && c.sub === '포장하지 말고 송장을 폐기하세요',
-    '취소 경고 문구', c.title);
-  const r = sa.refusalWarning('return');
+  const c = sa.refusalWarning('canceled');
+  check(c.title === '🚫 이미 취소된 주문입니다!' && c.sub === '포장하지 말고 송장을 폐기하세요', '취소 경고 문구', c.title);
+  check(!c.detail.includes('이미 복구'), '취소 경고에 \'재고는 이미 복구\' 단정 문구 없음', c.detail);
+  const r = sa.refusalWarning('returned');
   check(r.title.includes('반품') && r.sub.includes('포장하지 말고'), '반품 경고 문구', r.title);
-  const cl = sa.refusalWarning('claim');
-  check(cl.title.includes('클레임') && cl.sub.includes('포장하지 말고'), '클레임 경고 문구', cl.title);
+
+  const p = sa.refusalWarning('partial_canceled');
+  check(p.grade === 'partial' && p.sub.includes('전체') && p.detail.includes('전체 송장을 폐기하면'), '부분취소: 전체 폐기 금지 안내', p.sub);
+  for (const code of ['payment_waiting', 'not_confirmed', 'exchange', 'claim', 'error']) {
+    const w = sa.refusalWarning(code);
+    check(w && w.grade === 'hold' && !w.sub.includes('폐기하세요') && w.sub.includes('폐기하지 말고'), code + ': 일반 보류 문구(폐기 금지)', w && w.title);
+  }
+  check(sa.refusalWarning('') === null && sa.refusalWarning('unknown') === null, '모르는 코드면 모달 없음');
 }
 
 /* ---------- 6. 소스 배선 ---------- */
@@ -160,9 +170,9 @@ const ITEMS = [
   const cssSrc = readFileSync(new URL('../assets/styles.css', import.meta.url), 'utf8');
 
   check(idxSrc.includes('id="saleAlert"') && idxSrc.includes('sale-alert'), 'index.html: #saleAlert 컨테이너');
-  check(idxSrc.includes('styles.css?v=20261218f') && idxSrc.includes('app.js?v=20261218f'),
-    'index.html: 캐시 버전 20261218f');
-  check(appSrc.includes("from './lib/salealert.js?v=20261217l'"), 'app.js: salealert.js import');
+  check(idxSrc.includes('styles.css?v=20261219a') && idxSrc.includes('app.js?v=20261219a'),
+    'index.html: 캐시 버전 20261219a');
+  check(appSrc.includes("from './lib/salealert.js?v=20261219a'"), 'app.js: salealert.js import');
 
   check(appSrc.includes('requireInteraction: true'), 'app.js: PC 알림 requireInteraction:true');
   check(/requireInteraction: true[\s\S]{0,400}catch/.test(appSrc), 'app.js: requireInteraction 미지원 폴백(try/catch)');
@@ -178,14 +188,17 @@ const ITEMS = [
     'app.js: [확인]·[모두 확인] 버튼');
   check(appSrc.includes('acknowledgeAllSaleAlerts') && appSrc.includes('ackAlert('), 'app.js: 확인 처리');
   check(!/setTimeout\([^)]*removeSaleAlert/.test(appSrc), 'app.js: 알림을 자동으로 지우는 타이머 없음');
-  check(appSrc.includes('showDispatchRefusal(') && appSrc.includes('dispatchRefusalKind(message'),
-    'app.js: 취소·반품 거절 → 큰 빨간 경고');
-  check(appSrc.includes("kind: 'refused'"), 'app.js: 취소된 주문도 확인 전까지 화면 알림에 남김');
+  check(appSrc.includes('showDispatchRefusal(') && appSrc.includes('dispatchRefusalGrade(refusalCode)')
+    && !appSrc.includes('dispatchRefusalKind('),
+    'app.js: refusal_code 로만 경고 등급 결정(문자열 판정 없음)');
+  check(appSrc.includes("kind: w.kind") && appSrc.includes('refusal_code'),
+    'app.js: 서버 refusal_code 사용 · 거절도 확인 전까지 화면 알림에 남김');
   check(appSrc.includes('renderSaleAlerts()') && appSrc.includes('bindSaleAlerts();'),
     'app.js: 시작 시 알림 렌더·클릭 연결');
 
-  check(cssSrc.includes('.sale-alert') && cssSrc.includes('.sale-title') && cssSrc.includes('.refuse-big'),
-    'styles.css: 알림·경고 스타일');
+  check(cssSrc.includes('.sale-alert') && cssSrc.includes('.sale-title') && cssSrc.includes('.refuse-big')
+    && cssSrc.includes('.partial-warn') && cssSrc.includes('.hold-warn'),
+    'styles.css: 알림·경고 스타일(폐기/부분취소/보류)');
   check(cssSrc.includes('@media (max-width: 640px)') && cssSrc.includes('.sale-alert { top: 6px;'),
     'styles.css: 모바일(390px) 레이아웃');
 }
