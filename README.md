@@ -144,6 +144,11 @@ analo(ANALO)의 바코드 입출고 및 오배송 방지 검수 시스템. 로�
   - **발주 목록 복사**: 권장 발주 > 0인 상품만 `[아날로 발주목록 YYYY-MM-DD · 스마트스토어 판매 기준 · 목표 보유 21일]` + 품목별 수량 + 합계 문구로 클립보드에 복사합니다.
   - **엑셀(CSV) 다운로드**: 지금 화면에 걸러진 목록을 `analo-발주추천-YYYY-MM-DD.csv` 로 내려받습니다(UTF-8 BOM, 엑셀 한글 깨짐 방지).
   - 판정 기준: 실판매는 결제 완료(취소·반품 제외, 반품·교환 요청 중은 유지). 일평균은 최근 7·14·30일 일평균의 가중 평균(0.5·0.3·0.2). **최근 30일 판매 3건 미만은 '저회전·판매없음'으로 재고가 1개여도 발주에서 뺍니다(권장 발주 0)**. 권장 발주 = ⌈일평균 × (목표 보유일수 + 리드타임 3일 + 안전재고 3일) − 현재고⌉. 예상 품절일 = 오늘 + ⌊남은 일수⌋. 규칙은 `assets/lib/forecast.js`, 테스트는 `test/forecast-test.mjs`.
+- **재고 동기화 보류 알림 (전역 배너·모달, 2026-12-23)**: 채널 재고와 사이트 재고가 크게 달라 `analo-sync` 가 재고 반영을 멈춘(`BLOCKED`, 급락 차단) 리스팅이 1건 이상이면 어느 화면에서나 맨 위에 빨간 배너 `재고 동기화 보류 N건 — 채널 재고와 사이트 재고가 다릅니다` 와 `재고` 탭 숫자 배지가 뜹니다(0건이면 숨김, 기존 20초 폴링에 얹어 다시 셈).
+  - `[보류 내역 보기]` → 리스팅별 카드: 채널 배지(`네이버 옵션형`·`네이버 낱개형`·`카페24`) · 상품명 · SKU/옵션 · **`채널 29개 → 사이트 6개 (−23)`** · 보류 사유 · 보류 시각.
+  - **`[확인 후 그대로 반영]`** → 확인창 `정말 [채널] 재고를 [29개 → 6개]로 바꿀까요?` → DB 함수 `wms_sync_approve_blocked(p_listing_ids)`(관리자·재고 조정 권한만)가 그 리스팅의 최신 `BLOCKED` 1건을 `PENDING` + 1회 급락 가드 우회(`bypass_drop_guard`)로 풀어 몇 초 안에 채널에 반영합니다. 오래된 `BLOCKED` 행은 `SUPERSEDED`. **전역 차단 기준(`STOCK_DROP_BLOCK_DELTA=10`·`STOCK_DROP_BLOCK_FROM=5`)은 그대로**이고 그 행 1건에만 적용됩니다.
+  - `[재고 수정하러 가기]` → 재고 탭으로 옮겨 그 SKU 를 검색·하이라이트(잘못 줄인 재고면 여기서 먼저 고침). `[전체 확인 후 반영 (N건)]` → 확인창 1번에 목록 전체 승인.
+  - 목록은 `wms_sync_get_blocked()`(활성 계정), 마이그레이션 `024_sync_blocked_approval.sql`. 헬퍼 `assets/lib/syncblock.js`, 테스트 `test/sync-block-test.mjs`.
 - **입고**: 상품 스캔 시 수량만큼 재고 증가, 수량 지정 일괄 입고.
 - **재고**: 검색·정렬, **기종·색상·용량 필터**, `+ 상품 추가`, `라벨 출력 ▾`(선택/전체), `엑셀 작업 ▾`(재고표 내보내기, 재고 일괄 반영, 전체 데이터 백업), `더보기 ▾`(백업 복원, 고칠 곳 보기). 기본 정렬은 `기종 색상 용량 순`(기종 5S→6→6S→SE→7→8→XS→기타 → 색상 스페이스 그레이→실버→로즈 골드→골드→기타 → 용량 숫자 오름차순)이고, 상품명은 `기종 색상 용량` 순서(예: `아이폰 6S 스페이스 그레이 64GB`)로 보여 줍니다. 규칙은 `assets/lib/stockname.js` 의 `formatProductName`·`compareStockOrder` 에 있습니다. 표의 `송장 별칭` 열은 로젠 송장·주문서에서 들어온 물품명 별칭 수이며 `미연결`은 앰버로 표시합니다.
   - **기종·색상·용량 필터**: 통계 카드 아래 필터 줄의 `기종`·`색상`·`용량` 드롭다운과 `재고 있음만` 체크박스. 고른 기종에 실제로 있는 색상·용량만 옵션에 남고, 기종을 바꿀 때 그 기종에 없는 색상·용량은 자동으로 `전체`로 돌아갑니다. 기종·색상·용량·재고 있음만·검색어(이름·SKU·별칭)는 모두 함께(AND) 걸리며, `N개 표시 / 전체 M개` 와 `초기화`(필터와 검색어를 모두 해제) 버튼이 붙습니다. 값은 SKU(`IP-6S-64-SV` → `6S`·`64GB`·`SV`)를 먼저 읽고, SKU 가 규칙 밖이면 상품명에서 읽습니다(둘 다 못 읽으면 `기타`). 헬퍼는 `stockname.js` 의 `stockFilterParts`·`stockFilterOptions`·`pruneStockFilter`·`filterStockProducts`, 테스트는 `test/stock-filter-test.mjs`. 모바일(520px 이하)에서는 라벨이 위에 오는 2열 그리드로 접힙니다. `라벨 출력 → 전체 상품 출력` 은 필터·검색으로 지금 화면에 보이는 상품만 엽니다(재고표 엑셀 내보내기는 기존처럼 전체 85개).
@@ -207,12 +212,13 @@ node test/manual-complete-test.mjs       # 수동 출고 완료
 node test/stock-excel-test.mjs           # 재고 엑셀 반영
 node test/stock-order-test.mjs           # 재고 정렬 순서·이름 형식·엑셀 순서
 node test/stock-filter-test.mjs          # 재고 기종·색상·용량 필터(운영 85개 전수·연동·AND·모바일 배선)
+node test/sync-block-test.mjs            # 재고 동기화 보류(BLOCKED) 배너·모달 문구·RPC 배선·캐시 버전
 node test/forecast-test.mjs              # 판매·발주(상태 판정·필터·정렬·SVG 차트·발주 문구·CSV·화면 배선)
 node test/label-880-test.mjs             # 아이라벨 880 도면 좌표·280칸·QR/글자 자동 크기·시작 칸 넘김 규칙
 node test/parse-test.mjs '경로/출력완료 (N)건.xlsx'   # 명세 파서(엑셀 파일 필요)
 ```
 
-DB 마이그레이션은 `supabase/migrations/` 순서대로 적용합니다(`005_return_review_queue.sql` = 반품 확인 대기 표·RPC, `006_products_stock_mirror_available.sql` = `products.stock` 가용 재고 미러링, `007_shipment_logen_fields.sql` = 로젠 엑셀용 `recipient_address`·`shipping_memo` 컬럼과 업서트 함수 교체, `008_shipment_recipient_phone.sql` = 로젠 엑셀 E열 `recipient_phone` 컬럼과 업서트 함수 저장, `009_manual_ably_order.sql` = 에이블리 주문 붙여넣기 등록 함수 `wms_register_manual_order` 와 ABLY 수동 주문 중복 방지 인덱스, `010_ably_manual_complete_shipment.sql` = 송장번호 없는 에이블리 수동 주문을 `p_shipment_id` 로 완료하는 `wms_complete_shipment(p_tracking, p_shipment_id)`, `011_ably_mark_tracking_issued.sql` = 에이블리 수동 주문 `포장 대기로 넘기기`(송장 출력 완료) `wms_mark_ably_tracking_issued(p_shipment_id, p_tracking_no)`, `012_auto_order_bot.sql` = 자동 발주·취소 봇 설정 `bot_settings`·처리 내역 `bot_action_logs`(부분 유니크 인덱스·RLS) 와 `wms_set_bot_settings` RPC).
+DB 마이그레이션은 `supabase/migrations/` 순서대로 적용합니다(`005_return_review_queue.sql` = 반품 확인 대기 표·RPC, `006_products_stock_mirror_available.sql` = `products.stock` 가용 재고 미러링, `007_shipment_logen_fields.sql` = 로젠 엑셀용 `recipient_address`·`shipping_memo` 컬럼과 업서트 함수 교체, `008_shipment_recipient_phone.sql` = 로젠 엑셀 E열 `recipient_phone` 컬럼과 업서트 함수 저장, `009_manual_ably_order.sql` = 에이블리 주문 붙여넣기 등록 함수 `wms_register_manual_order` 와 ABLY 수동 주문 중복 방지 인덱스, `010_ably_manual_complete_shipment.sql` = 송장번호 없는 에이블리 수동 주문을 `p_shipment_id` 로 완료하는 `wms_complete_shipment(p_tracking, p_shipment_id)`, `011_ably_mark_tracking_issued.sql` = 에이블리 수동 주문 `포장 대기로 넘기기`(송장 출력 완료) `wms_mark_ably_tracking_issued(p_shipment_id, p_tracking_no)`, `012_auto_order_bot.sql` = 자동 발주·취소 봇 설정 `bot_settings`·처리 내역 `bot_action_logs`(부분 유니크 인덱스·RLS) 와 `wms_set_bot_settings` RPC, `024_sync_blocked_approval.sql` = 재고 동기화 급락 보류(BLOCKED) 목록·승인 RPC(`wms_sync_get_blocked`·`wms_sync_approve_blocked`)와 1회 우회 컬럼 `bypass_drop_guard`·`bypass_approved_by`·`bypass_approved_at`(analo-sync 공용, `claim_outbox` 8열)).
 서버(`analo-sync`)가 이 표에 반품 완료를 적재하고, 이 화면이 `wms_resolve_return` 으로 처리합니다.
 
 ## 파일 구성
@@ -232,6 +238,7 @@ assets/lib/ably.js         에이블리 주문서 붙여넣기 파서와 재고 
 assets/lib/bot.js          자동 발주·취소 패널 요약·오늘 건수·PC 알림 문구 규칙
 assets/lib/dispatch.js     송장 등록 및 발송처리 규칙(대상 판정·송장번호 정리·서버 호출·오류 문구)
 assets/lib/stockname.js    상품명 표시 형식(기종 색상 용량), 재고 정렬(기종→색상→용량), 기종·색상·용량 필터 헬퍼
+assets/lib/syncblock.js    재고 동기화 급락 보류(BLOCKED) 표시 문구·채널 라벨·확인창 문구 헬퍼
 assets/lib/forecast.js     판매·발주: 분석 API 호출, 상태/기종 필터·정렬, SVG 차트 3종, 발주 문구·CSV
 assets/vendor/             xlsx, supabase-js, html5-qrcode, jsbarcode, qrcode-generator
 supabase/schema.sql        Supabase 스키마와 함수
@@ -246,6 +253,7 @@ supabase/migrations/009_manual_ably_order.sql  에이블리 주문 붙여넣기 
 supabase/migrations/010_ably_manual_complete_shipment.sql  송장번호 없는 에이블리 수동 주문 완료 지원(wms_complete_shipment 확장)
 supabase/migrations/011_ably_mark_tracking_issued.sql  에이블리 포장 대기로 넘기기(송장 출력 완료) RPC
 supabase/migrations/012_auto_order_bot.sql  자동 발주확인·자동 취소승인 봇 설정·처리 내역·RPC(기본 OFF)
+supabase/migrations/024_sync_blocked_approval.sql  재고 동기화 급락 보류(BLOCKED) 조회·승인 RPC + 1회 우회 컬럼(analo-sync 공용)
 ```
 
 ## 스캔 입력이 한글일 때

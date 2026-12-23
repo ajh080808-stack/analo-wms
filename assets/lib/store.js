@@ -472,6 +472,14 @@ export function createLocalStore(opts) {
       return { ok: false, error: 'cloud_only' };
     },
 
+    /* 재고 동기화 보류는 운영 DB(analo-sync) 기능이다 — 로컬에는 없다. */
+    async loadBlockedSync() {
+      return { ok: true, items: [], unavailable: false };
+    },
+    async approveBlocked() {
+      return { ok: false, error: 'cloud_only' };
+    },
+
     async receive(sku, qty, note) {
       const product = db.products.find((p) => p.sku === sku);
       if (!product) return { ok: false, error: 'unknown_sku' };
@@ -1143,6 +1151,41 @@ export function createCloudStore(url, anonKey, opts) {
         ntfy_enabled: data.ntfy_enabled !== false,
         updated_at: data.updated_at || null
       };
+    },
+
+    /* 재고 동기화 급락 보류(BLOCKED) 목록 — 마이그레이션 024 (wms_sync_get_blocked).
+       함수가 아직 없는 DB(마이그레이션 전)나 권한이 없으면 빈 목록으로 둔다(화면이 죽지 않게). */
+    async loadBlockedSync() {
+      const res = await client.rpc('wms_sync_get_blocked');
+      if (res.error) {
+        if (missingFunction(res.error)) return { ok: true, items: [], unavailable: true };
+        const code = res.error.code || '';
+        const msg = res.error.message || '';
+        if (code === '42501' || /permission denied/i.test(msg)) return { ok: true, items: [], unavailable: true };
+        throw new Error(msg || '재고 동기화 보류 목록을 읽지 못했습니다');
+      }
+      const data = res.data || {};
+      if (data.ok === false) return { ok: false, items: [], error: data.error || '' };
+      return { ok: true, items: Array.isArray(data.items) ? data.items : [], unavailable: false };
+    },
+
+    /* 보류 승인 [확인 후 그대로 반영] → wms_sync_approve_blocked(p_listing_ids).
+       관리자·재고 조정 권한만 실행할 수 있다(DB 함수가 확인). */
+    async approveBlocked(listingIds) {
+      const ids = (listingIds || []).map((n) => Number(n)).filter((n) => n > 0);
+      if (!ids.length) return { ok: false, error: 'empty' };
+      const res = await client.rpc('wms_sync_approve_blocked', { p_listing_ids: ids });
+      if (res.error) {
+        if (missingFunction(res.error)) {
+          const err = new Error('서버에 재고 동기화 보류 승인 기능(마이그레이션 024)이 아직 적용되지 않았습니다.');
+          err.code = 'MISSING_RPC';
+          throw err;
+        }
+        const err = new Error(res.error.message || '보류를 승인하지 못했습니다');
+        err.code = res.error.code;
+        throw err;
+      }
+      return res.data || { ok: true };
     },
 
     async backup() {

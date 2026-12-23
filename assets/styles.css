@@ -1816,3 +1816,98 @@ div.fc-kpi:hover { border-color: var(--line); }
   .fc-table td.fc-empty { display: block; text-align: center; }
   .fc-table td.fc-empty::before { display: none; }
 }
+
+/* ---------------- 재고 동기화 급락 보류(BLOCKED) 배너·모달 (마이그레이션 024) ----------------
+   2026-12-23: 채널 재고와 사이트 재고가 크게 달라 자동 반영이 멈춘(BLOCKED) 리스팅을
+   화면 맨 위 빨간 배너로 알리고, [확인 후 그대로 반영] / [재고 수정하러 가기]를 고르게 한다. */
+.sync-block-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: #a3211a;
+  color: #fff;
+  border: 1px solid #7f1712;
+  border-left: 5px solid #ffd5d0;
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  box-shadow: 0 6px 20px rgba(120, 20, 12, 0.22);
+}
+.sync-block-banner[hidden] { display: none; }
+.sb-badge {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  color: #a3211a;
+  font-family: var(--mono);
+  font-size: 14px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+.sb-text { font-size: 13.5px; font-weight: 800; letter-spacing: -0.01em; }
+.sb-text b { font-family: var(--mono); font-size: 15px; }
+.sync-block-banner .sb-open { margin-left: auto; background: #fff; color: #8f1b15; border-color: #fff; font-weight: 800; }
+.sync-block-banner .sb-open:hover { background: #ffe9e6; }
+
+.tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  margin-left: 5px;
+  border-radius: 999px;
+  background: #a3211a;
+  color: #fff;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: 1px;
+}
+.tab-badge[hidden] { display: none; }
+.tabbtn .tab-badge { margin-left: 3px; vertical-align: 0; }
+
+.sb-list { display: flex; flex-direction: column; gap: 8px; }
+.sb-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid #efc4bf;
+  border-left: 4px solid #a3211a;
+  background: #fffafa;
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+.sb-card-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.sb-line1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sb-when { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.sb-item { font-weight: 700; font-size: 14px; color: var(--ink); }
+.sb-sub { margin-left: 8px; font-family: var(--mono); font-size: 11.5px; font-weight: 500; color: var(--muted); }
+.sb-shift { font-family: var(--mono); font-size: 13px; font-weight: 700; color: #a3211a; }
+.sb-reason { font-size: 12px; color: var(--ink-2); }
+.sb-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.sb-actions .btn { white-space: nowrap; }
+.sb-actions .btn.ghost { border-color: var(--line); background: #fff; }
+.sb-actions .btn.ghost:hover { background: #f4f6f8; border-color: #c3cad2; }
+.sb-hint { margin-top: 10px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.sb-empty { padding: 18px 6px; text-align: center; color: var(--muted); font-size: 13px; }
+#sbFootNote { font-size: 12.5px; color: var(--ink-2); font-weight: 600; }
+tr.sb-flash td { animation: sbFlash 2.4s ease-out; }
+@keyframes sbFlash {
+  0%, 30% { background: #ffe2de; }
+  100% { background: transparent; }
+}
+@media (max-width: 760px) {
+  .sb-card { flex-direction: column; align-items: stretch; }
+  .sb-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .sb-actions .btn { width: 100%; }
+  .sync-block-banner .sb-open { margin-left: 0; width: 100%; }
+}

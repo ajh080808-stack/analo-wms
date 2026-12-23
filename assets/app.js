@@ -1,7 +1,7 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261217l';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261223a';
 import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217l';
 import { readFile } from './lib/import.js?v=20261217l';
 import { createLabelPrinter } from './lib/labels.js?v=20261218d';
@@ -36,6 +36,10 @@ import {
 import {
   intentLabel, riskLabel, draftText, draftBadge, shippingChip, simulate
 } from './lib/talktalk.js?v=20261218b';
+import {
+  syncBlockItems, syncBlockChannelKey, syncBlockChannelLabel, syncBlockShiftText,
+  syncBlockConfirmTitle, syncBlockBatchDetail, syncBlockProductName, syncBlockSubline
+} from './lib/syncblock.js?v=20261223a';
 import {
   FORECAST_STATUS_CHIPS, flagLabel, forecastErrorMessage, fetchForecast, forecastFilterOptions,
   filterForecast, sortForecast, countForecast, dailyChartSvg, stockVsSalesRows, gaugeRows,
@@ -169,6 +173,9 @@ const ST = {
   items: [],
   returns: [],            // 반품 완료 확인 대기( pending ) — 마이그레이션 005
   returnsBusy: null,      // 처리 중인 반품 id (버튼 중복 클릭 방지)
+  syncBlocked: [],        // 재고 동기화 급락 보류(BLOCKED) — 마이그레이션 024 (배너·모달)
+  syncBlockBusy: false,   // 보류 승인 요청 중
+  syncBlockModal: null,   // 열려 있는 보류 내역 모달
   current: null,
   lastScan: null,
   listFilter: 'all',      // all | ready | wait | done | past
@@ -473,6 +480,8 @@ async function initStore() {
   await loadBot(false);
   if (!botBaselineReady) primeNotifyBaseline();
   renderBotPanel();
+  /* 재고 동기화 보류(BLOCKED) 배너 — 로그인 직후 첫 조회 */
+  await refreshSyncBlocked();
 }
 
 function storeMode() { return ST.store ? ST.store.mode : 'off'; }
@@ -923,6 +932,8 @@ async function botQuietRefresh() {
     await loadBot(true);
   } catch (e) { /* 폴링 실패는 조용히 넘기고 다음 주기에 다시 */ }
   finally { botPollBusy = false; }
+  /* 기존 20초 폴링에 얹어 보류 건수도 다시 센다(가벼운 RPC 하나) */
+  refreshSyncBlocked();
 }
 function startBotWatch() {
   if (botWatchTimer) clearInterval(botWatchTimer);
@@ -1891,6 +1902,202 @@ async function resolveReturn(id, action) {
     ST.returnsBusy = null;
     renderReturns();
   }
+}
+
+/* ---------------- 재고 동기화 급락 보류(BLOCKED) 알림 (마이그레이션 024) ----------------
+   채널 재고와 사이트 재고가 크게 달라 자동 반영이 멈춘 리스팅(급락 차단)을 화면 맨 위 빨간 배너로 알린다.
+   0건이면 배너를 숨긴다. [보류 내역 보기] → 카드별 [확인 후 그대로 반영] / [재고 수정하러 가기],
+   아래에 [전체 확인 후 반영]. 승인은 그 리스팅의 최신 BLOCKED 1건만 1회 급락 가드를 통과시킨다. */
+
+async function refreshSyncBlocked() {
+  if (!ST.store || typeof ST.store.loadBlockedSync !== 'function') return;
+  if (ST.syncBlockBusy) return;
+  try {
+    const res = await ST.store.loadBlockedSync();
+    ST.syncBlocked = res && res.ok !== false ? syncBlockItems(res) : [];
+  } catch (e) {
+    /* 폴링 실패는 조용히 넘기고 다음 주기에 다시 — 마지막으로 받은 목록은 그대로 둔다 */
+  }
+  renderSyncBlockBanner();
+  if (ST.syncBlockModal) renderSyncBlockedModal();
+}
+
+function renderSyncBlockBanner() {
+  const n = (ST.syncBlocked || []).length;
+  const banner = $('#syncBlockBanner');
+  if (banner) banner.hidden = n === 0;
+  const countEl = $('#syncBlockCount');
+  if (countEl) countEl.textContent = String(n);
+  ['#tabStockBlockBadge', '#tabStockBlockBadgeM'].forEach((sel) => {
+    const el = $(sel);
+    if (!el) return;
+    el.hidden = n === 0;
+    el.textContent = String(n);
+  });
+}
+
+function syncBlockedProductName(item) {
+  const p = productsById().get(item.sku);
+  return syncBlockProductName(item, (p && p.name) || item.product_name || '');
+}
+
+function syncBlockedItemHtml(item) {
+  const lid = Number(item.listing_id);
+  const name = esc(syncBlockedProductName(item));
+  const sub = esc(syncBlockSubline(item));
+  const chLabel = esc(syncBlockChannelLabel(item));
+  const chKey = syncBlockChannelKey(item);
+  const shift = esc(syncBlockShiftText(item));
+  const reason = String(item.blocked_reason || '').trim();
+  const when = esc(fmtDateTime(item.blocked_at));
+  const busy = ST.syncBlockBusy;
+  return '<li class="sb-card" data-sb-listing="' + lid + '">' +
+    '<div class="sb-card-main">' +
+      '<div class="sb-line1"><span class="ch ' + esc(chKey) + '">' + chLabel + '</span>' +
+        '<span class="sb-when">' + when + '</span></div>' +
+      '<div class="sb-item">' + name + (sub ? '<span class="sb-sub">' + sub + '</span>' : '') + '</div>' +
+      '<div class="sb-shift">' + shift + '</div>' +
+      (reason ? '<div class="sb-reason">보류 사유: ' + esc(reason) + '</div>' : '') +
+    '</div>' +
+    '<div class="sb-actions">' +
+      '<button class="btn primary small" type="button" data-sb-approve="' + lid + '"' + (busy ? ' disabled' : '') + '>확인 후 그대로 반영</button>' +
+      '<button class="btn ghost small" type="button" data-sb-edit="' + esc(item.sku || '') + '"' + (busy ? ' disabled' : '') + '>재고 수정하러 가기</button>' +
+    '</div>' +
+  '</li>';
+}
+
+function openSyncBlockedModal() {
+  if (ST.syncBlockModal) { renderSyncBlockedModal(); return; }
+  const m = openModal({
+    title: '재고 동기화 보류',
+    sub: '채널 재고와 사이트 재고가 크게 달라 자동 반영을 멈췄습니다. 내용을 확인하고 그대로 반영할지 정하세요.',
+    size: 'wide',
+    body: '<div id="sbBody"></div>',
+    footer: '<span class="spacer" id="sbFootNote"></span>' +
+      '<button class="btn ghost" type="button" data-sb-close>닫기</button>' +
+      '<button class="btn primary" type="button" data-sb-approve-all>전체 확인 후 반영</button>',
+    onClose: () => { ST.syncBlockModal = null; }
+  });
+  ST.syncBlockModal = m;
+  m.el.addEventListener('click', onSyncBlockedModalClick);
+  renderSyncBlockedModal();
+}
+
+function renderSyncBlockedModal() {
+  const m = ST.syncBlockModal;
+  if (!m) return;
+  const body = $('#sbBody', m.el);
+  if (!body) return;
+  const items = ST.syncBlocked || [];
+  const allBtn = $('[data-sb-approve-all]', m.el);
+  const note = $('#sbFootNote', m.el);
+  if (!items.length) {
+    body.innerHTML = '<div class="sb-empty">보류 중인 재고 동기화가 없습니다.</div>';
+    if (allBtn) allBtn.hidden = true;
+    if (note) note.textContent = '';
+    return;
+  }
+  body.innerHTML = '<ul class="sb-list">' + items.map(syncBlockedItemHtml).join('') + '</ul>' +
+    '<div class="sb-hint">[확인 후 그대로 반영]을 누르면 사이트 수량을 채널에 바로 보냅니다(급락 차단 1회 통과). ' +
+    '잘못 줄인 재고라면 [재고 수정하러 가기]로 사이트 재고를 먼저 고치세요.</div>';
+  if (allBtn) {
+    allBtn.hidden = false;
+    allBtn.disabled = !!ST.syncBlockBusy;
+    allBtn.textContent = '전체 확인 후 반영 (' + items.length + '건)';
+  }
+  if (note) note.textContent = '보류 ' + items.length + '건';
+}
+
+function onSyncBlockedModalClick(ev) {
+  const t = ev.target.closest('button');
+  if (!t) return;
+  if (t.hasAttribute('data-sb-close')) { const m = ST.syncBlockModal; if (m) m.close(); return; }
+  if (t.hasAttribute('data-sb-approve-all')) {
+    approveBlockedItems((ST.syncBlocked || []).map((it) => it.listing_id), true);
+    return;
+  }
+  if (t.hasAttribute('data-sb-approve')) {
+    approveBlockedItems([Number(t.getAttribute('data-sb-approve'))], false);
+    return;
+  }
+  if (t.hasAttribute('data-sb-edit')) {
+    gotoSyncBlockedStock(t.getAttribute('data-sb-edit'));
+  }
+}
+
+async function approveBlockedItems(listingIds, isBatch) {
+  if (ST.syncBlockBusy) return;
+  const ids = (listingIds || []).map(Number).filter((n) => n > 0);
+  const items = (ST.syncBlocked || []).filter((it) => ids.indexOf(Number(it.listing_id)) !== -1);
+  if (!items.length) return;
+
+  const ok = await confirmModal({
+    title: items.length === 1
+      ? syncBlockConfirmTitle(items[0])
+      : '정말 보류 ' + items.length + '건을 그대로 반영할까요?',
+    message: items.length === 1
+      ? syncBlockedProductName(items[0])
+      : '채널 재고를 사이트 재고로 바꿉니다 (보류 ' + items.length + '건)',
+    detail: items.length === 1
+      ? (String(items[0].blocked_reason || '').trim() + ' · ' +
+         '반영하면 곧바로 채널에 보내고, 그 뒤부터는 정상 동기화로 돌아갑니다.')
+      : syncBlockBatchDetail(items),
+    okText: isBatch ? '전체 확인 후 반영' : '확인 후 그대로 반영'
+  });
+  if (!ok) return;
+  if (!ST.store || typeof ST.store.approveBlocked !== 'function') {
+    toast('지금은 보류를 승인할 수 없습니다(연결 확인)', 'err');
+    return;
+  }
+
+  ST.syncBlockBusy = true;
+  renderSyncBlockedModal();
+  try {
+    const res = await ST.store.approveBlocked(ids);
+    if (res && res.ok === false) {
+      const map = {
+        forbidden: '보류 승인 권한이 없습니다(관리자·재고 조정 권한).',
+        empty: '승인할 보류가 없습니다.'
+      };
+      toast(map[res.error] || ('승인하지 못했습니다: ' + (res.error || '')), 'err', 5200);
+    } else {
+      const n = Number(res && res.approved) || ids.length;
+      toast('재고 동기화 보류 ' + n + '건을 그대로 반영합니다. 잠시 뒤 채널 재고가 바뀝니다', 'ok', 4200);
+    }
+  } catch (err) {
+    toast('보류를 승인하지 못했습니다: ' + (err && err.message ? err.message : ''), 'err', 5200);
+  } finally {
+    ST.syncBlockBusy = false;
+    await refreshSyncBlocked();
+    if (ST.syncBlockModal && (ST.syncBlocked || []).length === 0) {
+      ST.syncBlockModal.close();
+      toast('보류된 재고 동기화가 모두 정리됐습니다', 'ok', 3600);
+    } else {
+      renderSyncBlockedModal();
+    }
+  }
+}
+
+/* [재고 수정하러 가기] — 재고 탭으로 옮겨 그 SKU 를 검색해 보여 준다. */
+function gotoSyncBlockedStock(sku) {
+  const m = ST.syncBlockModal;
+  if (m) { ST.syncBlockModal = null; m.close(); }
+  const term = String(sku || '');
+  ST.stockFilter = { model: '', color: '', capacity: '', inStock: false };
+  ST.stockSearch = term;
+  const search = $('#stockSearch');
+  if (search) search.value = term;
+  setView('stock');
+  setTimeout(() => {
+    const rows = $$('#stockTable tbody tr[data-sku]');
+    const row = rows.find((r) => r.dataset.sku === term);
+    if (row) {
+      try { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
+      row.classList.add('sb-flash');
+      setTimeout(() => row.classList.remove('sb-flash'), 2400);
+    }
+    if (search) { try { search.focus(); } catch (e) {} }
+  }, 80);
 }
 
 /* 날짜가 바뀌었으면 기준일을 옮긴다. 지난 날짜 송장은 자동으로 '이전 미출고'로 넘어간다. */
@@ -4114,6 +4321,8 @@ function focusScan() {
 
 function bindGlobal() {
   $$('.tab, .tabbtn[data-view]').forEach((btn) => btn.addEventListener('click', () => setView(btn.dataset.view)));
+  const sbBtn = $('#btnSyncBlocked');
+  if (sbBtn) sbBtn.addEventListener('click', openSyncBlockedModal);
   $('#btnLogout').addEventListener('click', signOutNow);
   $('#authForm').addEventListener('submit', handleLogin);
   $('#brandHome').addEventListener('click', () => setView('outbound'));
@@ -4697,6 +4906,9 @@ async function signOutWithMessage(message) {
   try { await ST.client.auth.signOut(); } catch (e) {}
   ST.perms = null;
   ST.user = null;
+  ST.syncBlocked = [];
+  ST.syncBlockModal = null;
+  renderSyncBlockBanner();
   if (ST.store && ST.store.dispose) { try { ST.store.dispose(); } catch (e) {} }
   ST.store = null;
   showGate(message);
