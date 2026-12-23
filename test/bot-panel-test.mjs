@@ -153,7 +153,7 @@ globalThis.window = { addEventListener() {} };
     && idxSrc.includes('id="botAutoCancel"') && idxSrc.includes('id="botNtfy"')
     && idxSrc.includes('id="botLogs"') && idxSrc.includes('id="botToday"'), 'index.html: 봇 패널·토글 3개·내역·오늘 건수');
   check(idxSrc.includes('id="btnPcNotify"') && idxSrc.includes('PC 알림 켜기'), 'index.html: PC 알림 버튼');
-  check(idxSrc.includes('styles.css?v=20261223a') && idxSrc.includes('app.js?v=20261223a'), 'index.html: 캐시 버전 20261223a');
+  check(idxSrc.includes('styles.css?v=20261223a') && idxSrc.includes('app.js?v=20261223b'), 'index.html: 캐시 버전 20261223a');
   check(appSrc.includes("from './lib/bot.js?v=20261217l'"), 'app.js: bot.js import(버전 i)');
   check(appSrc.includes('silent: true') && appSrc.includes('new Notification('), 'app.js: silent:true Notification');
   /* 2026-12-17 업그레이드: 확인 전까지 PC 알림이 사라지지 않도록 requireInteraction */

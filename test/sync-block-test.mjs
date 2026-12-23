@@ -171,7 +171,7 @@ check(storeSrc.includes("client.rpc('wms_sync_get_blocked')"), 'store.js: wms_sy
 check(storeSrc.includes("client.rpc('wms_sync_approve_blocked', { p_listing_ids: ids })"), 'store.js: wms_sync_approve_blocked 호출');
 for (const key of [
   'id="syncBlockBanner"', 'id="syncBlockCount"', 'id="btnSyncBlocked"',
-  'id="tabStockBlockBadge"', 'id="tabStockBlockBadgeM"', 'styles.css?v=20261223a', 'app.js?v=20261223a'
+  'id="tabStockBlockBadge"', 'id="tabStockBlockBadgeM"', 'styles.css?v=20261223a', 'app.js?v=20261223b'
 ]) {
   check(htmlSrc.includes(key), 'index.html 포함: ' + key);
 }

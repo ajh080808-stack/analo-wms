@@ -170,7 +170,7 @@ const ITEMS = [
   const cssSrc = readFileSync(new URL('../assets/styles.css', import.meta.url), 'utf8');
 
   check(idxSrc.includes('id="saleAlert"') && idxSrc.includes('sale-alert'), 'index.html: #saleAlert 컨테이너');
-  check(idxSrc.includes('styles.css?v=20261223a') && idxSrc.includes('app.js?v=20261223a'),
+  check(idxSrc.includes('styles.css?v=20261223a') && idxSrc.includes('app.js?v=20261223b'),
     'index.html: 캐시 버전 20261223a');
   check(appSrc.includes("from './lib/salealert.js?v=20261219a'"), 'app.js: salealert.js import');
 

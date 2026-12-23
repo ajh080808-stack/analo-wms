@@ -2060,6 +2060,9 @@ async function approveBlockedItems(listingIds, isBatch) {
         empty: '승인할 보류가 없습니다.'
       };
       toast(map[res.error] || ('승인하지 못했습니다: ' + (res.error || '')), 'err', 5200);
+    } else if (res && Number(res.approved) === 0) {
+      /* 다른 기기·사람이 먼저 처리해 이미 BLOCKED 가 없어진 경우 */
+      toast('이미 정리된 보류입니다. 목록을 새로 고칩니다', 'ok', 3600);
     } else {
       const n = Number(res && res.approved) || ids.length;
       toast('재고 동기화 보류 ' + n + '건을 그대로 반영합니다. 잠시 뒤 채널 재고가 바뀝니다', 'ok', 4200);
