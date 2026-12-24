@@ -61,6 +61,88 @@ export function itemBelongsToShipment(item, ship) {
   return String(item.tracking_no == null ? '' : item.tracking_no) === t;
 }
 
+/* ---------------- 자동 폴링·재연결 도우미 (2026-12-24) ----------------
+   Realtime WebSocket 이 끊겨도 20초 폴링으로 새 주문을 따라잡기 위한 순수 함수.
+   - snapshotSignature: 다시 읽은 데이터(송장·품목·상품·별칭·반품)가 정말 달라졌는지만 싸게 비교한다.
+     같으면 저장소가 emit() 를 하지 않으므로 화면 재렌더·스크롤 점프·포커스 유실이 없다.
+   - pendingShipmentKeys / newPendingShipmentKeys: 초기 로드 뒤 새로 생긴 '송장 대기(pending)' 송장만 고른다.
+   - nextReconnectDelay: Realtime 재구독 백오프 2s → 4s → 8s → 16s → 최대 30s. */
+
+function fnv1a(text) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h.toString(16);
+}
+
+function sigField(v) { return v == null ? '' : String(v); }
+
+/* 데이터 묶음의 가벼운 시그니처(해시 + 행 수). 표시·동작에 영향을 주는 열만 본다. */
+export function snapshotSignature(snap) {
+  const s = snap || {};
+  const shipments = Array.isArray(s.shipments) ? s.shipments : [];
+  const items = Array.isArray(s.items) ? s.items : [];
+  const products = Array.isArray(s.products) ? s.products : [];
+  const aliases = Array.isArray(s.aliases) ? s.aliases : [];
+  const returns = Array.isArray(s.returns) ? s.returns : [];
+  const lines = [];
+  shipments.forEach((r) => {
+    if (!r) return;
+    lines.push(['S', sigField(r.shipment_id), sigField(r.tracking_no), sigField(r.status),
+      r.awaiting_tracking ? '1' : '0', sigField(r.completed_at), sigField(r.created_at), sigField(r.updated_at),
+      sigField(r.store_id), sigField(r.source_mode), sigField(r.order_no), sigField(r.recipient),
+      sigField(r.total_qty), Array.isArray(r.tags) ? r.tags.join(',') : ''].join('|'));
+  });
+  items.forEach((r) => {
+    if (!r) return;
+    lines.push(['I', sigField(r.id), sigField(r.shipment_id), sigField(r.tracking_no), sigField(r.sku),
+      sigField(r.required_qty), sigField(r.scanned_qty), r.is_canceled ? '1' : '0', r.is_addition ? '1' : '0',
+      sigField(r.tag), sigField(r.clean_item_name)].join('|'));
+  });
+  products.forEach((r) => {
+    if (!r) return;
+    lines.push(['P', sigField(r.sku), sigField(r.stock), sigField(r.name), sigField(r.updated_at)].join('|'));
+  });
+  aliases.forEach((r) => {
+    if (!r) return;
+    lines.push(['A', sigField(r.id), sigField(r.alias_name), sigField(r.sku)].join('|'));
+  });
+  returns.forEach((r) => {
+    if (!r) return;
+    lines.push(['R', sigField(r.id), sigField(r.status), sigField(r.sku), sigField(r.action)].join('|'));
+  });
+  const counts = [shipments.length, items.length, products.length, aliases.length, returns.length].join(':');
+  return fnv1a(lines.join('\n')) + ':' + counts;
+}
+
+/* 지금 '송장 대기(pending)' 인 송장 키(shipment_id 우선, 없으면 tracking_no) 목록 */
+export function pendingShipmentKeys(shipments) {
+  const out = [];
+  (shipments || []).forEach((s) => {
+    if (!s || String(s.status || '') !== 'pending') return;
+    const key = shipmentKey(s);
+    if (key && out.indexOf(key) === -1) out.push(key);
+  });
+  return out;
+}
+
+/* 이전에 본 pending 키 집합에 없던 새 송장 키만 */
+export function newPendingShipmentKeys(prevKeys, shipments) {
+  const prev = prevKeys instanceof Set ? prevKeys : new Set(prevKeys || []);
+  return pendingShipmentKeys(shipments).filter((k) => !prev.has(k));
+}
+
+export const REALTIME_BACKOFF_MS = Object.freeze([2000, 4000, 8000, 16000, 30000]);
+
+/* attempt 0 → 2s, 1 → 4s, 2 → 8s, 3 → 16s, 4 이상 → 최대 30s */
+export function nextReconnectDelay(attempt) {
+  const list = REALTIME_BACKOFF_MS;
+  const n = Math.max(0, Math.floor(Number(attempt) || 0));
+  return list[Math.min(n, list.length - 1)];
+}
+
 /* 목록에서 대상 송장 찾기. 송장 객체, shipmentKey() 문자열('id:44' / 'tr:123...'),
    또는 옛 호출처럼 tracking_no 문자열을 모두 받는다. */
 export function resolveShipment(list, target) {
@@ -131,6 +213,9 @@ export function createLocalStore(opts) {
   return {
     mode: 'local',
     async load() { db = load(); return this.snapshot(); },
+    /* 로컬 모드는 BroadcastChannel·storage 이벤트로 바로 반영되고 서버 폴링이 없다. */
+    async pollRefresh() { return { changed: false, newPending: [] }; },
+    checkRealtime() {},
     async loadBot() {
       const b = loadLocalBot();
       return {
@@ -622,6 +707,12 @@ export function createCloudStore(url, anonKey, opts) {
   const data = { products: [], aliases: [], shipments: [], items: [], returns: [] };
   let loaded = false;
   let timer = null;
+  /* 폴링 비교용 기준 시그니처와 마지막으로 본 pending 송장 키 */
+  let sig = '';
+  let sigReady = false;
+  let pendingKeys = new Set();
+  /* adopt 마다 +1. 폴링이 읽는 사이 다른 경로(refresh)가 더 새 데이터를 넣었으면 묵은 결과로 덮지 않는다. */
+  let fetchSeq = 0;
 
   function emit() { listeners.forEach((fn) => { try { fn(); } catch (e) {} }); }
   function schedule() {
@@ -712,6 +803,77 @@ export function createCloudStore(url, anonKey, opts) {
     throw new Error(msg || '반품 대기 목록을 읽지 못했습니다');
   }
 
+  async function fetchAll() {
+    const [products, aliases, shipments, items] = await Promise.all([
+      must(client.from('products').select('*').order('sku'), 'products'),
+      must(client.from('product_aliases').select('*').order('id'), 'product_aliases'),
+      must(client.from('shipments').select('*').order('created_at', { ascending: false }).limit(2000), 'shipments'),
+      must(client.from('shipment_items').select('*').order('id').limit(8000), 'shipment_items')
+    ]);
+    const returns = await loadReturns();
+    return {
+      products: products || [], aliases: aliases || [], shipments: shipments || [],
+      items: items || [], returns: returns || []
+    };
+  }
+
+  function adopt(next) {
+    data.products = next.products || [];
+    data.aliases = next.aliases || [];
+    data.shipments = next.shipments || [];
+    data.items = next.items || [];
+    data.returns = next.returns || [];
+    sig = snapshotSignature(data);
+    pendingKeys = new Set(pendingShipmentKeys(data.shipments));
+    sigReady = true;
+    loaded = true;
+    fetchSeq += 1;
+  }
+
+  function clearRealtimeTimer() {
+    if (store._rtTimer) { clearTimeout(store._rtTimer); store._rtTimer = null; }
+  }
+  function removeOldChannel() {
+    const old = store._channel;
+    store._channel = null;
+    if (!old) return;
+    try {
+      const p = client.removeChannel(old);
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (e) {}
+  }
+  function resubscribeRealtime() {
+    if (store._rtDisposed) return;
+    removeOldChannel();
+    store.ensureRealtime();
+  }
+  function scheduleRealtimeReconnect() {
+    if (store._rtDisposed || store._rtTimer) return;
+    const delay = nextReconnectDelay(store._rtAttempt);
+    store._rtAttempt = (store._rtAttempt || 0) + 1;
+    store._rtTimer = setTimeout(() => {
+      store._rtTimer = null;
+      resubscribeRealtime();
+    }, delay);
+  }
+  function handleRealtimeStatus(status) {
+    const s = String(status || '').toUpperCase();
+    store._rtStatus = s || 'UNKNOWN';
+    if (s === 'SUBSCRIBED') {
+      store._rtDown = false;
+      store._rtAttempt = 0;
+      clearRealtimeTimer();
+      /* (재)구독이 붙으면 한 번 조용히 다시 읽어 끊긴 사이 놓친 변경을 따라잡는다.
+         바뀐 게 없으면 pollRefresh 가 emit 하지 않으므로 화면은 깜빡이지 않는다. */
+      if (loaded) store.pollRefresh().catch(() => {});
+      return;
+    }
+    if (s === 'CLOSED' || s === 'CHANNEL_ERROR' || s === 'TIMED_OUT') {
+      store._rtDown = true;
+      scheduleRealtimeReconnect();
+    }
+  }
+
   const store = {
     mode: 'cloud',
     client: client,
@@ -726,18 +888,26 @@ export function createCloudStore(url, anonKey, opts) {
       };
     },
     async refresh() {
-      const [products, aliases, shipments, items] = await Promise.all([
-        must(client.from('products').select('*').order('sku'), 'products'),
-        must(client.from('product_aliases').select('*').order('id'), 'product_aliases'),
-        must(client.from('shipments').select('*').order('created_at', { ascending: false }).limit(2000), 'shipments'),
-        must(client.from('shipment_items').select('*').order('id').limit(8000), 'shipment_items')
-      ]);
-      data.products = products || [];
-      data.aliases = aliases || [];
-      data.shipments = shipments || [];
-      data.items = items || [];
-      data.returns = await loadReturns();
-      loaded = true;
+      adopt(await fetchAll());
+    },
+    /* 20초 자동 폴링용: 다시 읽어 시그니처가 바뀐 경우에만 데이터를 갈아끼우고 emit 한다.
+       바뀐 게 없으면 emit 을 부르지 않는다(화면 재렌더·스크롤 점프 0).
+       초기 로드(load) 이후 새로 생긴 '송장 대기' 송장 키를 newPending 으로 돌려준다. */
+    async pollRefresh() {
+      const startedAt = fetchSeq;
+      const next = await fetchAll();
+      /* 읽는 사이 다른 refresh 가 더 새 데이터를 반영했으면 이 결과는 버린다(다음 주기에 다시 본다). */
+      if (fetchSeq !== startedAt) return { changed: false, stale: true, newPending: [], signature: sig };
+      const nextSig = snapshotSignature(next);
+      if (!sigReady) {
+        adopt(next);
+        return { changed: false, baseline: true, newPending: [], signature: nextSig };
+      }
+      if (nextSig === sig) return { changed: false, newPending: [], signature: nextSig };
+      const freshPending = newPendingShipmentKeys(pendingKeys, next.shipments);
+      adopt(next);
+      emit();
+      return { changed: true, newPending: freshPending, signature: nextSig };
     },
     onChange(fn) {
       listeners.push(fn);
@@ -745,15 +915,33 @@ export function createCloudStore(url, anonKey, opts) {
       return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); };
     },
     ensureRealtime() {
-      if (store._channel) return;
-      store._channel = client.channel('analo-wms')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'shipments' }, schedule)
+      if (store._channel || store._rtDisposed) return;
+      let ch = null;
+      try { ch = client.channel('analo-wms'); } catch (e) { return; }
+      if (!ch || typeof ch.on !== 'function') return;
+      ch = ch.on('postgres_changes', { event: '*', schema: 'public', table: 'shipments' }, schedule)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'shipment_items' }, schedule)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, schedule)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'product_aliases' }, schedule)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'return_review_queue' }, schedule)
-        .subscribe();
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'return_review_queue' }, schedule);
+      store._channel = ch;
+      store._rtStatus = 'CONNECTING';
+      try { ch.subscribe((status) => handleRealtimeStatus(status)); } catch (e) {}
     },
+    /* 탭 복귀·온라인 때 채널 상태를 점검한다. force 면 즉시 새 채널로 다시 붙는다. */
+    checkRealtime(force) {
+      if (store._rtDisposed) return;
+      if (!store._channel) { store.ensureRealtime(); return; }
+      const st = String(store._rtStatus || '').toUpperCase();
+      const bad = st === 'CLOSED' || st === 'CHANNEL_ERROR' || st === 'TIMED_OUT';
+      if (!force && !bad) return;
+      if (!force && store._rtTimer) return;
+      clearRealtimeTimer();
+      store._rtAttempt = 0;
+      store._rtDown = true;
+      resubscribeRealtime();
+    },
+    realtimeStatus() { return store._rtStatus || ''; },
 
     async upsertProduct(p) {
       await must(client.from('products').upsert({
@@ -1193,7 +1381,10 @@ export function createCloudStore(url, anonKey, opts) {
     },
 
     dispose() {
+      store._rtDisposed = true;
+      clearRealtimeTimer();
       if (store._channel) { try { client.removeChannel(store._channel); } catch (e) {} }
+      store._channel = null;
     }
   };
 

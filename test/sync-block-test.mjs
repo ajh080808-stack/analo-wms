@@ -164,14 +164,14 @@ for (const key of [
 ]) {
   check(appSrc.includes(key), 'app.js 포함: ' + key);
 }
-check(appSrc.includes("from './lib/store.js?v=20261223a'"), 'store.js 캐시 버전 올림');
+check(appSrc.includes("from './lib/store.js?v=20261224a'"), 'store.js 캐시 버전 올림');
 check(appSrc.includes("await refreshSyncBlocked()"), '로그인 직후 첫 조회');
 check(appSrc.includes('refreshSyncBlocked();\n}') || appSrc.includes('refreshSyncBlocked();'), '20초 폴링에서도 다시 센다');
 check(storeSrc.includes("client.rpc('wms_sync_get_blocked')"), 'store.js: wms_sync_get_blocked 호출');
 check(storeSrc.includes("client.rpc('wms_sync_approve_blocked', { p_listing_ids: ids })"), 'store.js: wms_sync_approve_blocked 호출');
 for (const key of [
   'id="syncBlockBanner"', 'id="syncBlockCount"', 'id="btnSyncBlocked"',
-  'id="tabStockBlockBadge"', 'id="tabStockBlockBadgeM"', 'styles.css?v=20261223a', 'app.js?v=20261223b'
+  'id="tabStockBlockBadge"', 'id="tabStockBlockBadgeM"', 'styles.css?v=20261224a', 'app.js?v=20261224a'
 ]) {
   check(htmlSrc.includes(key), 'index.html 포함: ' + key);
 }

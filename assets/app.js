@@ -1,7 +1,7 @@
 /* analo 입출고 검수
    화면 코드. 데이터는 store.js, 명세 해석은 import.js, 매칭은 parse.js. */
 
-import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261223a';
+import { createLocalStore, createCloudStore, localDateKey, shipmentKey, itemBelongsToShipment, resolveShipment } from './lib/store.js?v=20261224a';
 import { parseItemName, splitTag, norm, resolveProduct, resolveProductScan, scanCandidates, hasHangul, suggestProduct, skuKey, COLORS } from './lib/parse.js?v=20261217l';
 import { readFile } from './lib/import.js?v=20261217l';
 import { createLabelPrinter } from './lib/labels.js?v=20261218d';
@@ -203,7 +203,7 @@ const ST = {
 };
 
 /* 자동 발주·취소 탭과 PC 데스크톱 알림 상태(마이그레이션 012) */
-ST.bot = { settings: null, logs: [], loaded: false, busy: false, error: null };
+ST.bot = { settings: null, logs: [], loaded: false, busy: false, error: null, sig: '' };
 
 let modalDepth = 0;
 
@@ -391,6 +391,8 @@ function openModal(opts) {
     modalDepth = Math.max(0, modalDepth - 1);
     if (opts.onClose) opts.onClose();
     setTimeout(focusScan, 30);
+    /* 모달이 열린 동안 미뤄 둔 자동 폴링 렌더가 있으면 닫힌 뒤 반영한다 */
+    setTimeout(flushPendingRender, 50);
   };
   $('.modal-x', back).addEventListener('click', close);
   back.addEventListener('mousedown', (e) => { if (e.target === back && opts.dismissible !== false) close(); });
@@ -461,10 +463,12 @@ async function initStore() {
     ST.store.onChange(async () => {
       applySnapshot(ST.store.snapshot());
       if (ST.current) {
+        /* 같은 송장의 최신 상태만 갈아끼운다. 입력 중·모달 중에 작업 중인 티켓이 사라지지 않게 한다. */
         const fresh = await ST.store.getShipment(ST.current.shipment);
-        ST.current = fresh && fresh.shipment ? fresh : null;
+        if (fresh && fresh.shipment) ST.current = fresh;
+        else if (!isProtectedInteraction()) ST.current = null;
       }
-      renderCurrentView(true);
+      requestQuietRender();
       if (ST.view === 'logs') { refreshLogs().catch(() => {}); }
     });
     ST.storeError = null;
@@ -517,7 +521,6 @@ let botBaselineReady = false;
 let botLastSeenLogId = 0;
 let botLastSeenShipmentId = 0;
 let botWatchTimer = null;
-let botPollBusy = false;
 
 function primeNotifyBaseline() {
   botLastSeenLogId = maxBotLogId(ST.bot.logs);
@@ -804,11 +807,22 @@ async function loadBot(allowNotify) {
     } else if (!botBaselineReady) {
       botLastSeenLogId = maxBotLogId(ST.bot.logs);
     }
-    renderBotPanel();
+    /* 변경이 없으면 DOM 을 다시 그리지 않는다(폴링 깜빡임 0) */
+    const sig = botPanelSignature();
+    if (sig !== ST.bot.sig) { ST.bot.sig = sig; renderBotPanel(); }
   } catch (e) {
     ST.bot.error = e;
+    ST.bot.sig = '';
     renderBotPanel();
   }
+}
+function botPanelSignature() {
+  const s = ST.bot.settings || null;
+  const logs = (ST.bot.logs || []).slice(0, 30).map((l) => [l && l.id, l && l.status, l && l.action_type, l && l.created_at, l && (l.item_summary || l.message)].join(':'));
+  return JSON.stringify([
+    s && s.auto_confirm_enabled, s && s.auto_cancel_enabled, s && s.ntfy_enabled, s && s.updated_at,
+    logs, ST.bot.error ? (ST.bot.error.message || 'error') : ''
+  ]);
 }
 function renderBotPanel() {
   const panel = $('#botPanel');
@@ -923,22 +937,109 @@ function bindBotUI() {
   paintPcNotifyButton();
   renderBotPanel();
 }
+/* ---------------- 20초 자동 폴링 · Realtime 재연결 (2026-12-24) ----------------
+   2026-12-24: Realtime WebSocket 하나에만 기대다 보니 탭이 잠들거나 네트워크가 끊기거나
+   JWT 가 갱신되면 F5 전까지 새 주문이 안 뜨는 일이 있었다. 그래서
+   · 20초마다 store.pollRefresh() 로 다시 읽는다(클라우드·탭이 보일 때만). 시그니처가 바뀐 경우에만 emit → 화면 반영.
+   · 새 '송장 대기(pending)' 송장이 생긴 경우에만 조용한 토스트 1회('새 주문 N건 들어왔어요').
+   · 탭 복귀(visibilitychange)·포커스·온라인·토큰 갱신 때 즉시 따라잡고, Realtime 채널이 끊겼으면 재구독한다.
+   · 연속 3회 실패하면 콘솔 경고 + 상단 연결 칩만 '재연결 중…' 으로 바꾸고, 성공하면 되돌린다. */
+let pollInFlight = false;
+let pollFailCount = 0;
+let pollReconnecting = false;
+let focusPollTimer = null;
+let pendingQuietRender = false;
+
+function pollNow() {
+  if (document.visibilityState === 'hidden') return Promise.resolve(null);
+  return botQuietRefresh();
+}
+function notePollSuccess() {
+  pollFailCount = 0;
+  if (pollReconnecting) { pollReconnecting = false; setConn(storeMode()); }
+}
+function paintReconnecting() {
+  ['#connChip', '#connChip2'].forEach((sel) => {
+    const el = $(sel);
+    if (!el) return;
+    el.className = 'conn-chip reconnecting';
+    el.textContent = '재연결 중…';
+    el.title = '서버에 다시 연결하고 있습니다';
+  });
+}
+function notePollFailure(err) {
+  pollFailCount += 1;
+  if (pollFailCount < 3) return;
+  if (!pollReconnecting) {
+    pollReconnecting = true;
+    try { console.warn('[analo-wms] 폴링 ' + pollFailCount + '회 연속 실패 — 재연결 중…', err && err.message ? err.message : err); } catch (e) {}
+  }
+  paintReconnecting();
+}
+/* 타이핑 중인 입력값·포커스를 뺏지 않기 위한 재렌더 보호.
+   스캔 입력창(#scanInput·#inScanInput)은 재렌더 대상 밖이라 늘 그대로 둔다.
+   모달이 열려 있거나 다른 입력창에 포커스가 있으면 렌더를 미뤄 두고, 빠져나가면(blur·모달 닫힘) 그때 반영한다. */
+function isProtectedInteraction() {
+  if (modalDepth > 0) return true;
+  const ae = document.activeElement;
+  if (!ae || ae === document.body) return false;
+  const tag = String(ae.tagName || '').toUpperCase();
+  const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ae.isContentEditable;
+  if (!typing) return false;
+  if (ae.id === 'scanInput' || ae.id === 'inScanInput') return false;
+  return true;
+}
+function requestQuietRender() {
+  if (isProtectedInteraction()) { pendingQuietRender = true; return false; }
+  pendingQuietRender = false;
+  renderCurrentView(true);
+  return true;
+}
+function flushPendingRender() {
+  if (!pendingQuietRender || isProtectedInteraction()) return;
+  pendingQuietRender = false;
+  renderCurrentView(true);
+}
+function checkRealtimeHealth(force) {
+  if (!ST.store || typeof ST.store.checkRealtime !== 'function') return;
+  try { ST.store.checkRealtime(!!force); } catch (e) {}
+}
+
 async function botQuietRefresh() {
-  if (botPollBusy || !ST.store || document.visibilityState === 'hidden') return;
-  botPollBusy = true;
+  if (pollInFlight || !ST.store || document.visibilityState === 'hidden') return;
+  pollInFlight = true;
   try {
-    const snap = await ST.store.load();
-    applySnapshot(snap);
+    if (storeMode() === 'cloud' && typeof ST.store.pollRefresh === 'function') {
+      const res = await ST.store.pollRefresh();
+      notePollSuccess();
+      /* 바뀐 게 있을 때만 저장소가 emit → onChange → 재렌더. 새 pending 송장만 조용히 알린다. */
+      const fresh = res && res.changed && Array.isArray(res.newPending) ? res.newPending.length : 0;
+      if (fresh > 0) toast('새 주문 ' + fresh + '건 들어왔어요', 'ok', 3200);
+    }
     await loadBot(true);
-  } catch (e) { /* 폴링 실패는 조용히 넘기고 다음 주기에 다시 */ }
-  finally { botPollBusy = false; }
+  } catch (e) {
+    notePollFailure(e);
+  } finally {
+    pollInFlight = false;
+    flushPendingRender();
+  }
   /* 기존 20초 폴링에 얹어 보류 건수도 다시 센다(가벼운 RPC 하나) */
   refreshSyncBlocked();
 }
 function startBotWatch() {
   if (botWatchTimer) clearInterval(botWatchTimer);
   botWatchTimer = setInterval(botQuietRefresh, 20000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) botQuietRefresh(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    pollNow();
+    checkRealtimeHealth(false);
+  });
+  window.addEventListener('online', () => { pollNow(); checkRealtimeHealth(true); });
+  window.addEventListener('focus', () => {
+    clearTimeout(focusPollTimer);
+    focusPollTimer = setTimeout(() => { pollNow(); checkRealtimeHealth(false); }, 400);
+  });
+  document.addEventListener('focusout', () => { setTimeout(flushPendingRender, 0); });
 }
 
 function productsById() {
@@ -1909,6 +2010,7 @@ async function resolveReturn(id, action) {
    0건이면 배너를 숨긴다. [보류 내역 보기] → 카드별 [확인 후 그대로 반영] / [재고 수정하러 가기],
    아래에 [전체 확인 후 반영]. 승인은 그 리스팅의 최신 BLOCKED 1건만 1회 급락 가드를 통과시킨다. */
 
+let syncBlockSig = '';
 async function refreshSyncBlocked() {
   if (!ST.store || typeof ST.store.loadBlockedSync !== 'function') return;
   if (ST.syncBlockBusy) return;
@@ -1918,8 +2020,12 @@ async function refreshSyncBlocked() {
   } catch (e) {
     /* 폴링 실패는 조용히 넘기고 다음 주기에 다시 — 마지막으로 받은 목록은 그대로 둔다 */
   }
+  const sig = JSON.stringify((ST.syncBlocked || []).map((it) => [it.listing_id, it.target_qty, it.last_pushed_qty, it.blocked_at]));
+  const changed = sig !== syncBlockSig;
+  syncBlockSig = sig;
   renderSyncBlockBanner();
-  if (ST.syncBlockModal) renderSyncBlockedModal();
+  /* 목록이 그대로면 열려 있는 모달도 다시 그리지 않는다 */
+  if (ST.syncBlockModal && changed) renderSyncBlockedModal();
 }
 
 function renderSyncBlockBanner() {
@@ -4995,11 +5101,19 @@ async function init() {
   startBotWatch();
   if (cfg.url && cfg.key && window.supabase) {
     ST.client = createWmsClient(cfg.url, cfg.key);
-    ST.client.auth.onAuthStateChange((event) => {
+    ST.client.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
         ST.perms = null;
         ST.user = null;
         showGate();
+      } else if (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') {
+        /* 1시간 JWT 가 갱신되면 Realtime 소켓에도 새 토큰을 넣고, 끊긴 사이 변경을 바로 따라잡는다. */
+        try {
+          const p = ST.client.realtime && typeof ST.client.realtime.setAuth === 'function'
+            ? ST.client.realtime.setAuth(session && session.access_token) : null;
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (e) {}
+        if (event === 'TOKEN_REFRESHED') setTimeout(() => { pollNow(); checkRealtimeHealth(false); }, 0);
       }
     });
     await loadSessionAndEnter();

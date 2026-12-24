@@ -93,6 +93,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 .conn-chip.cloud { border-color: #2f7a52; color: #86e0ac; background: rgba(20, 90, 55, 0.25); }
 .conn-chip.local { border-color: #7a6630; color: #e3c684; background: rgba(90, 70, 20, 0.22); }
 .conn-chip.off { border-color: #7a3530; color: #f0a49c; background: rgba(90, 25, 20, 0.25); }
+.conn-chip.reconnecting { border-color: #7a6630; color: #e3c684; background: rgba(90, 70, 20, 0.22); }
 
 .icon-btn {
   width: 34px; height: 34px;
